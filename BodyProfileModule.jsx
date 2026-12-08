@@ -47,16 +47,24 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
     const w = Number(bodyProfile.weight_kg) || 0;
     const h = Number(bodyProfile.height_cm) || 0;
     const a = Number(bodyProfile.age) || 0;
+    const tw = Number(targetWeight) || w;
     if (!w || !h || !a) return null;
     const base = 10 * w + 6.25 * h - 5 * a + (bodyProfile.gender === 'male' ? 5 : -161);
     const bmr = Math.round(base);
     const tdee = Math.round(base * Number(bodyProfile.activity || 1.2));
-    const recommendedCal = Math.max(
-      1200,
-      Math.round((tdee - Number(bodyProfile.deficit || 0)) / 10) * 10
-    );
-    const recommendedPro = Math.round(Number(targetWeight || w) * 1.3);
-    return { bmr, tdee, recommendedCal, recommendedPro };
+    const deficit = Number(bodyProfile.deficit || 0);
+    const recommendedCal = Math.max(1200, Math.round((tdee - deficit) / 10) * 10);
+    const recommendedPro = Math.round(tw * 1.3);
+
+    const diffKg = Number((w - tw).toFixed(1));
+    const actualDeficit = Math.max(0, tdee - recommendedCal);
+    // ~7,700 kcal per 1 kg body weight
+    const estWeeks =
+      diffKg > 0 && actualDeficit > 0
+        ? Math.ceil((diffKg * 7700) / (actualDeficit * 7))
+        : null;
+
+    return { bmr, tdee, recommendedCal, recommendedPro, diffKg, estWeeks };
   }, [bodyProfile, targetWeight]);
 
   const handleSave = async (e) => {
@@ -198,22 +206,37 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
           </div>
 
           {tdeeStats && (
-            <div className="grid-3">
-              <div className="stat-box">
-                <div className="stat-label">BMR</div>
-                <div className="stat-val">{tdeeStats.bmr.toLocaleString()}</div>
-              </div>
-              <div className="stat-box">
-                <div className="stat-label">TDEE</div>
-                <div className="stat-val">{tdeeStats.tdee.toLocaleString()}</div>
-              </div>
-              <div className="stat-box" style={{ borderColor: 'var(--primary)' }}>
-                <div className="stat-label">แคลต่อวัน</div>
-                <div className="stat-val" style={{ color: 'var(--primary)' }}>
-                  {tdeeStats.recommendedCal.toLocaleString()}
+            <>
+              <div className="grid-4">
+                <div className="stat-box">
+                  <div className="stat-label">BMR</div>
+                  <div className="stat-val">{tdeeStats.bmr.toLocaleString()}</div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">TDEE</div>
+                  <div className="stat-val">{tdeeStats.tdee.toLocaleString()}</div>
+                </div>
+                <div className="stat-box" style={{ borderColor: 'var(--primary)' }}>
+                  <div className="stat-label">แคลต่อวัน</div>
+                  <div className="stat-val" style={{ color: 'var(--primary)' }}>
+                    {tdeeStats.recommendedCal.toLocaleString()}
+                  </div>
+                </div>
+                <div className="stat-box">
+                  <div className="stat-label">โปรตีน/วัน</div>
+                  <div className="stat-val">{tdeeStats.recommendedPro}g</div>
                 </div>
               </div>
-            </div>
+
+              {tdeeStats.diffKg > 0 && (
+                <div className="macro-pills" style={{ marginTop: 0 }}>
+                  <span className="pill green">ต้องลด {tdeeStats.diffKg} kg</span>
+                  {tdeeStats.estWeeks && (
+                    <span className="pill">ประมาณ {tdeeStats.estWeeks} สัปดาห์</span>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <button type="submit" className="btn btn-primary btn-block">
