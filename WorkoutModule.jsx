@@ -1,0 +1,551 @@
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import {
+  supabase,
+  isSupabaseConfigured,
+  getLocalDateString,
+  formatThaiDate
+} from './supabaseClient.js';
+
+const HR_ALERT_LIMIT = 150;
+
+/**
+ * Find all elements matching XML localName (ignores namespace prefixes like ns3:AvgRunCadence).
+ */
+function getElementsByLocalName(root, localName) {
+  return Array.from(root.getElementsByTagName('*')).filter(
+    (el) => el.localName === localName
+  );
+}
+
+function getFirstTextByLocalName(root, localName) {
+  const el = getElementsByLocalName(root, localName)[0];
+  return el ? el.textContent.trim() : null;
+}
+
+/**
+ * Parse Garmin/Amazfit/Zepp .tcx XML using browser DOMParser.
+ */
+function parseTcxXml(xmlText) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'text/xml');
+  const parserError = doc.querySelector('parsererror');
+  if (parserError) {
+    throw new Error('ไฟล์ .tcx ไม่ถูกต้องหรืออ่าน XML ไม่ได้');
+  }
+
+  const activityEl = getElementsByLocalName(doc, 'Activity')[0];
+  const activityType = activityEl?.getAttribute('Sport') || 'Running';
+
+  const idText = getFirstTextByLocalName(doc, 'Id');
+  const laps = getElementsByLocalName(doc, 'Lap');
+  const lapStart = laps[0]?.getAttribute('StartTime');
+  const isoSource = lapStart || idText;
+
+  let workoutDate = getLocalDateString();
+  if (isoSource) {
+    const parsedDate = new Date(isoSource);
+    if (!Number.isNaN(parsedDate.getTime())) {
+      workoutDate = getLocalDateString(parsedDate);
+    }
+  }
+
+  let totalTime = 0;
+  let totalDistance = 0;
+  let totalCalories = 0;
+  const lapAvgHrs = [];
+  const lapMaxHrs = [];
+  const lapCadences = [];
+
+  if (laps.length > 0) {
+    laps.forEach((lap) => {
+      const t = Number(getFirstTextByLocalName(lap, 'TotalTimeSeconds') || 0);
+      const d = Number(getFirstTextByLocalName(lap, 'DistanceMeters') || 0);
+      const c = Number(getFirstTextByLocalName(lap, 'Calories') || 0);
+      totalTime += t;
+      totalDistance += d;
+      totalCalories += c;
+
+      const avgHrEl = getElementsByLocalName(lap, 'AverageHeartRateBpm')[0];
+      const avgHrVal = avgHrEl ? Number(getFirstTextByLocalName(avgHrEl, 'Value') || 0) : 0;
+      if (avgHrVal > 0) lapAvgHrs.push(avgHrVal);
+
+      const maxHrEl = getElementsByLocalName(lap, 'MaximumHeartRateBpm')[0];
+      const maxHrVal = maxHrEl ? Number(getFirstTextByLocalName(maxHrEl, 'Value') || 0) : 0;
+      if (maxHrVal > 0) lapMaxHrs.push(maxHrVal);
+
+      const cadVal = Number(
+        getFirstTextByLocalName(lap, 'AvgRunCadence') ||
+          getFirstTextByLocalName(lap, 'Cadence') ||
+          0
+      );
+      if (cadVal > 0) lapCadences.push(cadVal);
+    });
+  } else {
+    totalTime = Number(getFirstTextByLocalName(doc, 'TotalTimeSeconds') || 0);
+    totalDistance = Number(getFirstTextByLocalName(doc, 'DistanceMeters') || 0);
+    totalCalories = Number(getFirstTextByLocalName(doc, 'Calories') || 0);
+  }
+
+  // Fallback to Trackpoint HR/Cadence if lap summaries are missing
+  if (lapAvgHrs.length === 0) {
+    const hrValues = getElementsByLocalName(doc, 'HeartRateBpm')
+      .map((el) => Number(getFirstTextByLocalName(el, 'Value') || 0))
+      .filter((v) => v > 0);
+    if (hrValues.length > 0) {
+      const sum = hrValues.reduce((a, b) => a + b, 0);
+      lapAvgHrs.push(Math.round(sum / hrValues.length));
+      lapMaxHrs.push(Math.max(...hrValues));
+    }
+  }
+
+  const avgHr =
+    lapAvgHrs.length > 0
+      ? Math.round(lapAvgHrs.reduce((a, b) => a + b, 0) / lapAvgHrs.length)
+      : null;
+  const maxHr = lapMaxHrs.length > 0 ? Math.max(...lapMaxHrs) : null;
+  const avgCadence =
+    lapCadences.length > 0
+      ? Math.round(lapCadences.reduce((a, b) => a + b, 0) / lapCadences.length)
+      : null;
+
+  return {
+    workout_date: workoutDate,
+    activity_type: activityType,
+    duration_sec: Math.round(totalTime),
+    distance_m: Number(totalDistance.toFixed(2)),
+    avg_hr: avgHr,
+    max_hr: maxHr,
+    avg_cadence: avgCadence,
+    calories_burned: Math.round(totalCalories),
+    note: ''
+  };
+}
+
+function formatDuration(sec) {
+  if (!sec) return '-';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h} ชม. ${m} นาที`;
+  return `${m}:${String(s).padStart(2, '0')} นาที`;
+}
+
+function formatPace(durationSec, distanceM) {
+  if (!durationSec || !distanceM || distanceM < 100) return '-';
+  const secPerKm = durationSec / (distanceM / 1000);
+  const min = Math.floor(secPerKm / 60);
+  const sec = Math.round(secPerKm % 60);
+  return `${min}:${String(sec).padStart(2, '0')} /km`;
+}
+
+export default function WorkoutModule({ goals }) {
+  const [workouts, setWorkouts] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [parsedPreview, setParsedPreview] = useState(null);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    workout_date: getLocalDateString(),
+    activity_type: 'Running',
+    duration_min: '',
+    distance_km: '',
+    avg_hr: '',
+    max_hr: '',
+    calories_burned: '',
+    note: ''
+  });
+  const [errorMsg, setErrorMsg] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
+
+  const showToast = (msg) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(''), 3200);
+  };
+
+  const fetchWorkouts = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('workouts')
+        .select('*')
+        .order('workout_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (error) throw error;
+      setWorkouts(data || []);
+    } catch (err) {
+      setErrorMsg(`โหลดประวัติออกกำลังกายไม่สำเร็จ: ${err.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchWorkouts();
+    if (!isSupabaseConfigured || !supabase) return undefined;
+
+    const channel = supabase
+      .channel('workouts-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'workouts' },
+        () => fetchWorkouts()
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [fetchWorkouts]);
+
+  // Alcohol-free streak
+  const streakDays = useMemo(() => {
+    const startStr = goals?.alcohol_free_start_date;
+    if (!startStr) return 0;
+    const [sy, sm, sd] = startStr.split('-').map(Number);
+    const start = new Date(sy, sm - 1, sd);
+    const now = new Date();
+    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diff = Math.floor((todayLocal - start) / (1000 * 60 * 60 * 24));
+    return Math.max(0, diff + 1);
+  }, [goals?.alcohol_free_start_date]);
+
+  const handleTcxFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg('');
+    try {
+      const text = await file.text();
+      const parsed = parseTcxXml(text);
+      setParsedPreview(parsed);
+    } catch (err) {
+      setErrorMsg(err.message || 'อ่านไฟล์ .tcx ไม่สำเร็จ');
+    }
+    e.target.value = '';
+  };
+
+  const handleSaveParsedWorkout = async () => {
+    if (!supabase || !parsedPreview) return;
+    const { error } = await supabase.from('workouts').insert(parsedPreview);
+    if (error) {
+      setErrorMsg(`บันทึกไม่สำเร็จ: ${error.message}`);
+      return;
+    }
+    setParsedPreview(null);
+    showToast('บันทึกสถิติการออกกำลังกายแล้ว');
+    fetchWorkouts();
+  };
+
+  const handleManualSave = async (e) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const payload = {
+      workout_date: manualForm.workout_date,
+      activity_type: manualForm.activity_type,
+      duration_sec: Math.round((Number(manualForm.duration_min) || 0) * 60),
+      distance_m: Number(((Number(manualForm.distance_km) || 0) * 1000).toFixed(2)),
+      avg_hr: manualForm.avg_hr ? Number(manualForm.avg_hr) : null,
+      max_hr: manualForm.max_hr ? Number(manualForm.max_hr) : null,
+      avg_cadence: null,
+      calories_burned: manualForm.calories_burned ? Number(manualForm.calories_burned) : null,
+      note: manualForm.note || null
+    };
+    const { error } = await supabase.from('workouts').insert(payload);
+    if (error) {
+      setErrorMsg(`บันทึกไม่สำเร็จ: ${error.message}`);
+      return;
+    }
+    setManualOpen(false);
+    setManualForm({
+      workout_date: getLocalDateString(),
+      activity_type: 'Running',
+      duration_min: '',
+      distance_km: '',
+      avg_hr: '',
+      max_hr: '',
+      calories_burned: '',
+      note: ''
+    });
+    showToast('บันทึกการออกกำลังกายแล้ว');
+    fetchWorkouts();
+  };
+
+  const handleDeleteWorkout = async (id) => {
+    if (!supabase) return;
+    const { error } = await supabase.from('workouts').delete().eq('id', id);
+    if (!error) {
+      showToast('ลบรายการแล้ว');
+      fetchWorkouts();
+    }
+  };
+
+  const isPreviewHrHigh =
+    parsedPreview &&
+    ((parsedPreview.avg_hr && parsedPreview.avg_hr > HR_ALERT_LIMIT) ||
+      (parsedPreview.max_hr && parsedPreview.max_hr > HR_ALERT_LIMIT));
+
+  return (
+    <>
+      {toastMsg && <div className="alert alert-success">{toastMsg}</div>}
+      {errorMsg && <div className="alert alert-error">{errorMsg}</div>}
+
+      {/* Alcohol-Free Streak */}
+      <section className="card streak-hero">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div style={{ fontSize: 14, opacity: 0.9 }}>🔥 สตรีคงดแอลกอฮอล์ต่อเนื่อง</div>
+            <div className="streak-number">{streakDays} วัน</div>
+            <div style={{ fontSize: 13, opacity: 0.85 }}>
+              เริ่มนับตั้งแต่ {formatThaiDate(goals?.alcohol_free_start_date)}
+            </div>
+          </div>
+          <div style={{ fontSize: 42 }}>💪</div>
+        </div>
+      </section>
+
+      {/* Upload .tcx */}
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">⌚ อัปโหลดไฟล์ .tcx (Amazfit / Zepp)</h2>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setManualOpen((v) => !v)}
+          >
+            {manualOpen ? 'ปิดกรอกเอง' : 'กรอกเอง'}
+          </button>
+        </div>
+
+        <label
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            padding: '18px 12px',
+            border: '2px dashed var(--border)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface-soft)',
+            cursor: 'pointer',
+            textAlign: 'center'
+          }}
+        >
+          <span style={{ fontSize: 28 }}>📂</span>
+          <strong>แตะเพื่อเลือกไฟล์ .tcx</strong>
+          <span className="muted">อ่านค่าเวลา ระยะทาง ชีพจร รอบขา และแคลอรีอัตโนมัติ</span>
+          <input
+            type="file"
+            accept=".tcx,.xml"
+            onChange={handleTcxFile}
+            style={{ display: 'none' }}
+          />
+        </label>
+
+        {parsedPreview && (
+          <div style={{ marginTop: 14 }}>
+            <div className="divider" />
+            <div className="card-header">
+              <strong>ผลการอ่านไฟล์ ({formatThaiDate(parsedPreview.workout_date)})</strong>
+              <span className="pill">{parsedPreview.activity_type}</span>
+            </div>
+
+            {isPreviewHrHigh && (
+              <div className="alert alert-warn" style={{ marginBottom: 10 }}>
+                ⚠️ ชีพจรเกิน {HR_ALERT_LIMIT} bpm (Avg {parsedPreview.avg_hr || '-'} / Max{' '}
+                {parsedPreview.max_hr || '-'}) — แนะนำคุมโซนเป็นเดินเร็วสลับวิ่งเหยาะ Zone 2-3
+              </div>
+            )}
+
+            <div className="grid-3" style={{ marginBottom: 10 }}>
+              <div className="stat-box">
+                <div className="stat-label">ระยะทาง</div>
+                <div className="stat-val">
+                  {(parsedPreview.distance_m / 1000).toFixed(2)} km
+                </div>
+              </div>
+              <div className="stat-box">
+                <div className="stat-label">เวลา</div>
+                <div className="stat-val">{formatDuration(parsedPreview.duration_sec)}</div>
+              </div>
+              <div className="stat-box">
+                <div className="stat-label">Pace เฉลี่ย</div>
+                <div className="stat-val">
+                  {formatPace(parsedPreview.duration_sec, parsedPreview.distance_m)}
+                </div>
+              </div>
+              <div className="stat-box">
+                <div className="stat-label">Avg / Max HR</div>
+                <div className="stat-val">
+                  {parsedPreview.avg_hr || '-'} / {parsedPreview.max_hr || '-'}
+                </div>
+              </div>
+              <div className="stat-box">
+                <div className="stat-label">รอบขา (Cadence)</div>
+                <div className="stat-val">{parsedPreview.avg_cadence || '-'} spm</div>
+              </div>
+              <div className="stat-box">
+                <div className="stat-label">เผาผลาญ</div>
+                <div className="stat-val">{parsedPreview.calories_burned || '-'} kcal</div>
+              </div>
+            </div>
+
+            <input
+              className="input"
+              placeholder="โน้ตเพิ่มเติม (เช่น วิ่งสวนสาธารณะ Zone 2)"
+              value={parsedPreview.note}
+              onChange={(e) => setParsedPreview({ ...parsedPreview, note: e.target.value })}
+              style={{ marginBottom: 10 }}
+            />
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                onClick={handleSaveParsedWorkout}
+              >
+                💾 บันทึกสถิตินี้
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setParsedPreview(null)}
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        )}
+
+        {manualOpen && (
+          <form onSubmit={handleManualSave} style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="divider" />
+            <div className="grid-2">
+              <div>
+                <label className="field-label">วันที่</label>
+                <input
+                  type="date"
+                  className="input"
+                  value={manualForm.workout_date}
+                  onChange={(e) =>
+                    setManualForm({ ...manualForm, workout_date: e.target.value })
+                  }
+                  required
+                />
+              </div>
+              <div>
+                <label className="field-label">กิจกรรม</label>
+                <select
+                  className="select"
+                  value={manualForm.activity_type}
+                  onChange={(e) =>
+                    setManualForm({ ...manualForm, activity_type: e.target.value })
+                  }
+                >
+                  <option value="Running">Running</option>
+                  <option value="Walking">Walking</option>
+                  <option value="Cycling">Cycling</option>
+                  <option value="Strength">Strength</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid-4">
+              <input
+                type="number"
+                className="input"
+                placeholder="เวลา (นาที)"
+                value={manualForm.duration_min}
+                onChange={(e) => setManualForm({ ...manualForm, duration_min: e.target.value })}
+              />
+              <input
+                type="number"
+                step="0.01"
+                className="input"
+                placeholder="ระยะ (km)"
+                value={manualForm.distance_km}
+                onChange={(e) => setManualForm({ ...manualForm, distance_km: e.target.value })}
+              />
+              <input
+                type="number"
+                className="input"
+                placeholder="Avg HR"
+                value={manualForm.avg_hr}
+                onChange={(e) => setManualForm({ ...manualForm, avg_hr: e.target.value })}
+              />
+              <input
+                type="number"
+                className="input"
+                placeholder="kcal"
+                value={manualForm.calories_burned}
+                onChange={(e) =>
+                  setManualForm({ ...manualForm, calories_burned: e.target.value })
+                }
+              />
+            </div>
+            <button type="submit" className="btn btn-soft btn-block">
+              + บันทึกการออกกำลังกาย
+            </button>
+          </form>
+        )}
+      </section>
+
+      {/* Workout History */}
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">🏅 ประวัติการออกกำลังกาย ({workouts.length})</h2>
+          {loading && <span className="muted">กำลังโหลด...</span>}
+        </div>
+
+        {workouts.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            ยังไม่มีประวัติการออกกำลังกาย ลองอัปโหลดไฟล์ .tcx จากนาฬิกาได้เลย
+          </p>
+        ) : (
+          <div className="meal-list">
+            {workouts.map((w) => {
+              const hrHigh =
+                (w.avg_hr && w.avg_hr > HR_ALERT_LIMIT) ||
+                (w.max_hr && w.max_hr > HR_ALERT_LIMIT);
+              return (
+                <div key={w.id} className="meal-item">
+                  <div className="meal-top">
+                    <div>
+                      <div className="meal-name">
+                        {w.activity_type} • {formatThaiDate(w.workout_date)}
+                      </div>
+                      <div className="meal-macros">
+                        {(Number(w.distance_m || 0) / 1000).toFixed(2)} km •{' '}
+                        {formatDuration(w.duration_sec)} • Pace{' '}
+                        {formatPace(w.duration_sec, w.distance_m)}
+                      </div>
+                      <div className="meal-macros">
+                        HR: {w.avg_hr || '-'} / {w.max_hr || '-'} bpm • Cadence:{' '}
+                        {w.avg_cadence || '-'} • {w.calories_burned || '-'} kcal
+                      </div>
+                      {w.note && <div className="meal-macros">📝 {w.note}</div>}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                      {hrHigh ? (
+                        <span className="pill amber">HR &gt; 150</span>
+                      ) : (
+                        <span className="pill green">Zone 2-3</span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleDeleteWorkout(w.id)}
+                      >
+                        ลบ
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}

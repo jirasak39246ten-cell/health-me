@@ -1,0 +1,14 @@
+# Dependencies
+node_modules
+dist
+.vercel
+
+# Environment variables (NEVER commit .env)
+.env
+.env.local
+.env.*.local
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log
