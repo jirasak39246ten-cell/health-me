@@ -1,0 +1,127 @@
+==============================================================
+คู่มือแก้ปัญหา "AI ไม่ว่างชั่วคราว" และแนวทางป้องกัน
+HealthMe (Senior SWE + QA)
+==============================================================
+
+1. สาเหตุที่แท้จริง (ทำไมขึ้นบ่อยและกดใหม่ไม่หาย)
+- ข้อความซ้อนกัน: ฝั่ง client เอา error จากเซิร์ฟเวอร์มาครอบด้วยข้อความซ้ำซ้อน
+- 429 Rate Limit / Quota หมด: แอปถ่ายตอน 00:21 น. โควต้า Gemini รีเซ็ต 15:00 น. ของไทย
+  ถ้าหมดแล้วกดกี่ครั้งก็ไม่ผ่านจนถึงบ่าย
+- ลูป fallback หลายโมเดล x หลาย variant เผาโควต้าและชน timeout ของ Vercel (10 วินาที)
+- ส่ง prompt ใหญ่เกินไป (เช่น ใส่ฐานข้อมูลอาหารทั้งก้อน) ทำให้ชน token ต่อนาที (TPM)
+
+
+2. วิธีเช็กสาเหตุที่แท้จริง
+- ดู Vercel Logs -> /api/parse-food
+- ดู Google AI Studio -> Usage / Rate limits
+- ความหมายของ Code:
+  * 429 + PerDay        -> โควต้ารายวันหมด (รอ 15:00 น. หรือเปิด billing)
+  * 429 + PerMinute     -> ยิงถี่หรือ prompt ใหญ่เกิน
+  * 404 / 400           -> ชื่อโมเดลผิด หรือ config ผิด (เช่น ใช้ thinking กับรุ่นที่ไม่รองรับ)
+  * 504 / Timeout       -> Vercel ตัดการทำงานก่อนเสร็จเพราะรอนานเกินไป
+
+
+==============================================================
+3. โค้ดแนวทางแก้ปัญหา (สำหรับ api/parse-food.js)
+==============================================================
+
+// 1) จัดประเภท Error เพื่อให้บอกผู้ใช้ได้ตรงจุด
+function classifyError(status, text) {
+  if (status === 429) return /PerDay/i.test(text) ? 'quota_daily' : 'rate_limited';
+  if (status === 503 || status === 500) return 'overloaded';
+  if (status === 404) return 'model_not_found';
+  if (status === 400) return 'bad_request';
+  if (status === 401 || status === 403) return 'auth';
+  return 'unknown';
+}
+
+// 2) ตัวอย่างลูปที่มีเส้นตาย (Deadline) กัน Vercel timeout และลดการเผาโควต้า
+export async function parseFoodWithLimit(reqBody, apiKey) {
+  const MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  const DEADLINE_MS = 8000; // ต่ำกว่า 10 วินาทีของ Vercel Hobby
+  const started = Date.now();
+  let lastCode = 'unknown';
+
+  for (const model of MODEL_CANDIDATES) {
+    if (Date.now() - started > DEADLINE_MS) {
+      lastCode = 'timeout';
+      break;
+    }
+    
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: reqBody.prompt }] }],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 800 },
+          }),
+        }
+      );
+
+      if (r.ok) {
+        const data = await r.json();
+        return { success: true, data };
+      }
+
+      const errText = await r.text();
+      lastCode = classifyError(r.status, errText);
+      console.error('Gemini fail:', model, r.status, errText.slice(0, 200));
+
+      // ถ้า key พัง ลองตัวอื่นก็ไม่รอด
+      if (lastCode === 'auth') break;
+
+      // ถ้า overloads ให้รอนิดนึงก่อนไปโมเดลถัดไป
+      if (lastCode === 'overloaded' || lastCode === 'rate_limited') {
+        await new Promise((res) => setTimeout(res, 600));
+      }
+    } catch (e) {
+      console.error('Fetch error:', e);
+      lastCode = 'network_error';
+    }
+  }
+
+  return { success: false, error: lastCode };
+}
+
+
+==============================================================
+4. โค้ดแนวทางฝั่ง Client (แสดงข้อความให้ผู้ใช้เข้าใจง่าย ไม่ซ้อนกัน)
+==============================================================
+
+const AI_ERROR_MESSAGES = {
+  quota_daily: 'โควต้า AI วันนี้หมดแล้ว (รีเซ็ต 15:00 น.) ระหว่างนี้กด + กรอกเองได้เลย',
+  rate_limited: 'ส่งข้อความถี่เกินไป รอสักครู่แล้วลองใหม่',
+  overloaded: 'AI ไม่ว่างชั่วคราว ลองใหม่อีกครั้งในอีกสักครู่',
+  timeout: 'ใช้เวลานานเกินไป ลองพิมพ์สั้นลงหรือกรอกเอง',
+  auth: 'ระบบ AI ตั้งค่าไม่ถูกต้อง (แจ้งผู้ดูแลระบบ)',
+  model_not_found: 'ระบบ AI ตั้งค่าไม่ถูกต้อง (แจ้งผู้ดูแลระบบ)',
+};
+
+// วิธีใช้ตอนรับ Error จาก API:
+// const errorCode = data?.error ?? 'overloaded';
+// setParseError(AI_ERROR_MESSAGES[errorCode] || 'วิเคราะห์ไม่สำเร็จ ลองใหม่อีกครั้งหรือกรอกเอง');
+
+
+==============================================================
+5. 4 มาตรการเด็ดขาดเพื่อไม่ให้เกิดปัญหานี้อีก
+==============================================================
+
+1. ค้นประวัติ / แคชบนเครื่องก่อนเรียก AI:
+   - ตรวจสอบในตู้เย็น (my_foods) หรือประวัติมื้ออาหาร (meals) ที่เคยบันทึก
+     ถ้าเคยพิมพ์ "มัจฉะลาเต้" ไปแล้ว ดึงค่าเดิมมาใช้ทันที ไม่ต้องเสียโควต้า AI
+
+2. ลดขนาด Prompt:
+   - ห้ามแนบตารางอาหารทั้งไฟล์ (`thai-foods-db.json`) ไปกับทุก request
+     ให้ค้นหาเฉพาะ 5-10 รายการที่ใกล้เคียงที่สุดแล้วแนบไปเฉพาะตัวที่จำเป็น
+
+3. ป้องกันการกดรัว (Double Submit):
+   - ใส่ flag `if (parsing) return;` ที่บรรทัดแรกของฟังก์ชันส่งข้อมูล
+   - Disable ปุ่มส่งข้อความทันทีระหว่างรอผล เพื่อไม่ให้ยิงซ้ำซ้อน
+
+4. เปิด Billing (ทางลัดระดับองค์กร):
+   - หากต้องการใช้งานจริงจังและไม่ต้องการให้โควต้าฟรีหมดเร็ว
+     การเปิด Billing (Tier 1) บน Google Cloud จะช่วยขยายขีดจำกัด RPM/RPD ออกไปมาก
+     โดยรุ่น Flash มีต้นทุนถูกมากสำหรับการใช้งานส่วนตัว
