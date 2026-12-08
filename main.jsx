@@ -45,12 +45,15 @@ const DEFAULT_GOALS = {
   alcohol_free_start_date: '2026-12-01'
 };
 
+const TAB_ORDER = ['daily', 'workout', 'report'];
+
 function App() {
   const [activeTab, setActiveTab] = useState('daily');
   const [goals, setGoals] = useState(DEFAULT_GOALS);
   const [myFoods, setMyFoods] = useState([]);
   const [syncStatus, setSyncStatus] = useState('connecting');
   const [dbError, setDbError] = useState('');
+  const touchStartRef = React.useRef(null);
 
   const loadSharedData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -104,8 +107,42 @@ function App() {
     };
   }, [loadSharedData]);
 
+  const handleTouchStart = (e) => {
+    const target = e.target;
+    if (
+      target.closest('.chart-wrap, .mist-suggest-bar, input, textarea, select')
+    ) {
+      touchStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleTouchEnd = (e) => {
+    if (!touchStartRef.current) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartRef.current.x;
+    const dy = t.clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+
+    // Only trigger when clearly swiping horizontally
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+
+    const idx = TAB_ORDER.indexOf(activeTab);
+    if (dx < 0 && idx < TAB_ORDER.length - 1) {
+      setActiveTab(TAB_ORDER[idx + 1]);
+    } else if (dx > 0 && idx > 0) {
+      setActiveTab(TAB_ORDER[idx - 1]);
+    }
+  };
+
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
       <header className="app-header">
         <div className="app-header-inner">
           <div className="brand">
