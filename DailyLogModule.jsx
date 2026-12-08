@@ -815,29 +815,6 @@ export default function DailyLogModule({
     return merged;
   };
 
-  const handleRecalcEditClick = async () => {
-    const name = String(editMealForm.food_name || '').trim();
-    if (!name || recalcBusy) return;
-    setRecalcBusy(true);
-    setParseError('');
-    try {
-      const merged = await recalcEditedMealWithAi(name);
-      const newQty = extractFoodQty(name);
-      editBaseRef.current = {
-        origName: name,
-        qty: newQty,
-        ...merged
-      };
-      editMacrosTouchedRef.current = false;
-      setEditMealForm((prev) => ({ ...prev, ...merged }));
-      showToast('คำนวณค่าโภชนาการใหม่แล้ว');
-    } catch (err) {
-      setParseError(formatAiError(err.message));
-    } finally {
-      setRecalcBusy(false);
-    }
-  };
-
   const handleSaveEditMeal = async (mealId) => {
     if (!supabase || recalcBusy) return;
     const newName = String(editMealForm.food_name || '').trim();
@@ -1397,14 +1374,6 @@ export default function DailyLogModule({
                         disabled={recalcBusy}
                       >
                         {recalcBusy ? 'กำลังคำนวณ...' : 'บันทึก'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={handleRecalcEditClick}
-                        disabled={recalcBusy}
-                      >
-                        ✨ คำนวณใหม่
                       </button>
                       <button
                         type="button"
