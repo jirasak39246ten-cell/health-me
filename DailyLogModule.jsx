@@ -102,11 +102,29 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   });
   const [savingHealth, setSavingHealth] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
+  const [missedYesterday, setMissedYesterday] = useState(false);
+  const [dismissMissed, setDismissMissed] = useState(false);
 
   const showToast = (msg) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(''), 2600);
   };
+
+  // Check if yesterday has zero logged meals (reminder when viewing today)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || logDate !== today) {
+      setMissedYesterday(false);
+      return;
+    }
+    const yest = shiftDateString(today, -1);
+    supabase
+      .from('meals')
+      .select('id', { count: 'exact', head: true })
+      .eq('log_date', yest)
+      .then(({ count }) => {
+        setMissedYesterday(count === 0);
+      });
+  }, [logDate, today]);
 
   // Load dates that have meals in the currently viewed calendar month
   const fetchMonthMealDots = useCallback(async () => {
@@ -226,8 +244,51 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   }, [foodText, myFoods]);
 
   const targetCal = Number(goals.target_calories || 1800);
+  const targetPro = Number(goals.target_protein_g || 120);
   const calPct = Math.round((totals.calories / targetCal) * 100);
   const calLeft = Math.max(0, targetCal - totals.calories);
+
+  // Specific actionable daily nutrition feedback
+  const dailyCoach = useMemo(() => {
+    if (meals.length === 0) return null;
+    const proDeficit = Math.round(targetPro - totals.protein);
+    const overCal = Math.round(totals.calories - targetCal);
+    const hourNow = new Date().getHours();
+    const isToday = logDate === today;
+
+    if (overCal > 100) {
+      return {
+        tone: 'over',
+        text: `กินเกินเป้า +${overCal} kcal แล้ว มื้อถัดไปเน้นผักหรือโปรตีนไขมันต่ำ เช่น อกไก่ต้ม ไข่ต้ม งดของทอดและน้ำหวาน`
+      };
+    }
+
+    if (proDeficit >= 25 && totals.calories >= targetCal * 0.55) {
+      return {
+        tone: 'warn',
+        text: `ขาดโปรตีนอีก ${proDeficit}g แนะนำเติมโปรตีนแคลต่ำ เช่น นมโปรตีน 7-11 (+28g), อกไก่นุ่ม (+20g) หรือ ไข่ต้ม 2 ฟอง (+13g)`
+      };
+    }
+
+    if (
+      totals.calories < targetCal * 0.65 &&
+      (!isToday || hourNow >= 18)
+    ) {
+      return {
+        tone: 'warn',
+        text: `วันนี้กินน้อยไป ขาดอีก ${calLeft} kcal เสี่ยงเผาผลาญตก แนะนำเติมข้าวอกไก่ ไข่ต้ม 2 ฟอง หรือ นมโปรตีน + กล้วยหอม`
+      };
+    }
+
+    if (totals.calories >= targetCal * 0.85 && proDeficit <= 15) {
+      return {
+        tone: 'good',
+        text: 'วันนี้คุมแคลอรีและโปรตีนได้พอดีเป้าแล้ว'
+      };
+    }
+
+    return null;
+  }, [meals.length, totals, targetCal, targetPro, calLeft, logDate, today]);
 
   const handleNotepadSubmit = async (e) => {
     e.preventDefault();
@@ -889,6 +950,49 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
               </button>
             )}
           </form>
+
+          {/* Specific Daily Coach Alert */}
+          {dailyCoach && (
+            <div className={`coach-strip ${dailyCoach.tone}`}>
+              <span>{dailyCoach.text}</span>
+            </div>
+          )}
+
+          {/* Missed Yesterday Reminder */}
+          {missedYesterday && !dismissMissed && (
+            <div className="coach-strip info">
+              <button
+                type="button"
+                onClick={() => setLogDate(shiftDateString(today, -1))}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  textAlign: 'left',
+                  padding: 0,
+                  cursor: 'pointer',
+                  fontWeight: 600,
+                  fontSize: 13
+                }}
+              >
+                เมื่อวานยังไม่ได้บันทึกอาหาร แตะเพื่อย้อนไปกรอก
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissMissed(true)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  fontWeight: 700,
+                  padding: '0 4px'
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
         </div>
 
         {parseError && (

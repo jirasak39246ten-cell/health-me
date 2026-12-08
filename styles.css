@@ -716,7 +716,7 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 28px;
   flex-shrink: 0;
 }
 
@@ -1173,5 +1173,39 @@ textarea {
 .floating-macro-lbl {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+/* Compact Smart Coach Strip inside Daily Log */
+.coach-strip {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.coach-strip.warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.coach-strip.over {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.coach-strip.info {
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.coach-strip.good {
+  background: #dcfce7;
+  color: #166534;
 }
 
