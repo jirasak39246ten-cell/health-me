@@ -15,6 +15,24 @@ import {
 
 const AI_CACHE_KEY = 'healthme_ai_cache_v1';
 
+const AI_ERROR_MESSAGES = {
+  quota_daily: 'โควต้า AI วันนี้หมดแล้ว (รีเซ็ต 15:00 น.) ระหว่างนี้กด + กรอกเองได้เลย',
+  rate_limited: 'ส่งข้อความถี่เกินไป รอสักครู่แล้วลองใหม่',
+  overloaded: 'AI ไม่ว่างชั่วคราว ลองกดเพิ่มอีกครั้งในอีกสักครู่',
+  timeout: 'ใช้เวลานานเกินไป ลองพิมพ์สั้นลงหรือกด + กรอกเอง',
+  no_food: 'ไม่พบรายการอาหาร ลองพิมพ์ชื่ออาหารให้ชัดเจนขึ้น',
+  auth: 'ระบบ AI ตั้งค่าไม่ถูกต้อง',
+  model_not_found: 'ระบบ AI ตั้งค่าไม่ถูกต้อง',
+  bad_request: 'ข้อมูลไม่ถูกต้อง ลองพิมพ์ใหม่อีกครั้ง'
+};
+
+function formatAiError(codeOrMsg) {
+  if (AI_ERROR_MESSAGES[codeOrMsg]) return AI_ERROR_MESSAGES[codeOrMsg];
+  return typeof codeOrMsg === 'string' && codeOrMsg.trim()
+    ? codeOrMsg
+    : 'วิเคราะห์ไม่สำเร็จ ลองอีกครั้งหรือกด + กรอกเอง';
+}
+
 function getCachedAiItems(key) {
   try {
     const map = JSON.parse(localStorage.getItem(AI_CACHE_KEY) || '{}');
@@ -499,7 +517,51 @@ export default function DailyLogModule({
     setParsing(true);
     setParseError('');
 
-    // Check client-side AI cache first (0ms & 0 API quota for repeated exact inputs)
+    // 1) Check exact match in my_foods / frequent foods (0ms, 0 AI quota)
+    const strippedInput = raw
+      .replace(/7-11/g, '__SEVEN__')
+      .replace(/\d+(?:\.\d+)?/g, '')
+      .replace(/(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ซอง|แก้ว|กระป๋อง)/g, '')
+      .replace(/__SEVEN__/g, '7-11')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const localExact = combinedSuggestions.find(
+      (f) => String(f?.food_name || '').trim().toLowerCase() === strippedInput
+    );
+    if (localExact && !/[,+]/.test(raw)) {
+      try {
+        const qty = extractFoodQty(raw);
+        const baseQty = extractFoodQty(localExact.food_name);
+        const ratio = (qty || 1) / (baseQty || 1);
+        const finalName =
+          qty !== 1 ? replaceFoodQty(localExact.food_name, qty) : localExact.food_name;
+        const { error } = await supabase.from('meals').insert({
+          log_date: logDate,
+          meal_type: 'general',
+          raw_text: raw,
+          food_name: finalName,
+          calories: Math.round(Number(localExact.calories || 0) * ratio),
+          protein_g: Number((Number(localExact.protein_g || 0) * ratio).toFixed(1)),
+          carbs_g: Number((Number(localExact.carbs_g || 0) * ratio).toFixed(1)),
+          fat_g: Number((Number(localExact.fat_g || 0) * ratio).toFixed(1)),
+          is_edited: false
+        });
+        if (!error) {
+          setFoodText('');
+          setManualOpen(false);
+          setParseError('');
+          fetchDayData();
+          reloadCoach();
+          setParsing(false);
+          return;
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    // 2) Check client-side AI cache (0ms & 0 API quota for repeated exact inputs)
     const cacheKey = raw.toLowerCase();
     const cachedItems = getCachedAiItems(cacheKey);
     if (cachedItems && cachedItems.length > 0) {
@@ -545,10 +607,13 @@ export default function DailyLogModule({
         }),
         signal: controller.signal
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'AI ตอบกลับผิดพลาด');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errCode = data?.code || data?.error || 'overloaded';
+        throw new Error(errCode);
+      }
       if (!Array.isArray(data.items) || data.items.length === 0) {
-        throw new Error('ไม่พบรายการอาหาร');
+        throw new Error('no_food');
       }
 
       const checked = validateParsedItems({
@@ -589,11 +654,8 @@ export default function DailyLogModule({
       fetchDayData();
       reloadCoach();
     } catch (err) {
-      const msg =
-        err.name === 'AbortError'
-          ? 'AI ตอบช้าเกินไป ลองกดเพิ่มอีกครั้ง หรือกด + กรอกเอง'
-          : `AI ไม่ว่างชั่วคราว (${err.message}) — ลองกดเพิ่มอีกครั้ง หรือกด + กรอกเอง`;
-      setParseError(msg);
+      const code = err.name === 'AbortError' ? 'timeout' : err.message;
+      setParseError(formatAiError(code));
     } finally {
       clearTimeout(timeoutId);
       setParsing(false);
@@ -885,10 +947,10 @@ export default function DailyLogModule({
         }),
         signal: controller.signal
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'AI วิเคราะห์รูปไม่สำเร็จ');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.code || data?.error || 'overloaded');
       if (!Array.isArray(data.items) || data.items.length === 0) {
-        throw new Error('ไม่พบอาหารในรูปภาพ ลองถ่ายให้ชัดขึ้นหรือพิมพ์ชื่อแทนครับ');
+        throw new Error('no_food');
       }
 
       const rows = data.items.map((item) => ({
@@ -912,11 +974,7 @@ export default function DailyLogModule({
       showToast(`เพิ่ม ${rows.length} รายการจากรูปแล้ว`);
       fetchDayData();
     } catch (err) {
-      setParseError(
-        err.name === 'AbortError'
-          ? 'วิเคราะห์รูปช้าเกินไป ลองใหม่อีกครั้งครับ'
-          : err.message || 'วิเคราะห์รูปไม่สำเร็จ'
-      );
+      setParseError(formatAiError(err.name === 'AbortError' ? 'timeout' : err.message));
     } finally {
       clearTimeout(timeoutId);
       setParsing(false);

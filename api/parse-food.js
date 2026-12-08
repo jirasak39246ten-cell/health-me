@@ -131,6 +131,17 @@ function sanitizeAndScaleItems(rawItems, myFoods) {
     });
 }
 
+function classifyError(status, errText = '') {
+  if (status === 429) {
+    return /PerDay|DAILY|quota/i.test(errText) ? 'quota_daily' : 'rate_limited';
+  }
+  if (status === 503 || status >= 500) return 'overloaded';
+  if (status === 404) return 'model_not_found';
+  if (status === 400) return 'bad_request';
+  if (status === 401 || status === 403) return 'auth';
+  return 'overloaded';
+}
+
 function safeParseAiJson(rawText) {
   if (!rawText || typeof rawText !== 'string') return null;
   const cleaned = rawText
@@ -236,7 +247,7 @@ export default async function handler(req, res) {
       : '';
 
   const thaiDb = loadThaiFoodDb();
-  const matchedRefs = trimmedText ? findRelevantThaiFoods(trimmedText, thaiDb, 16) : [];
+  const matchedRefs = trimmedText ? findRelevantThaiFoods(trimmedText, thaiDb, 8) : [];
   const thaiRefContext =
     matchedRefs.length > 0
       ? `ฐานข้อมูลโภชนาการไทยอ้างอิง (ใช้ประกอบการประเมินแบบ case by case, คอลัมน์: ชื่อ | Kcal | โปรตีน | คาร์บ | ไขมัน):\n${matchedRefs
@@ -296,79 +307,77 @@ ${buildContextBlock(coachCtx)}
     });
   }
 
-  let lastError = 'ไม่สามารถคำนวณได้ในขณะนี้';
+  const DEADLINE_MS = 8500; // Strictly under Vercel Hobby 10s limit
+  const startedAt = Date.now();
+  let lastCode = 'overloaded';
 
   for (const model of MODEL_CANDIDATES) {
-    const thinkingVariants = model.startsWith('gemini-3')
-      ? [{ thinkingLevel: 'medium' }, null]
-      : [null];
+    const remainingMs = DEADLINE_MS - (Date.now() - startedAt);
+    if (remainingMs < 1200) {
+      lastCode = 'timeout';
+      break;
+    }
 
-    for (const thinkingConfig of thinkingVariants) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
-      try {
-        const generationConfig = {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-          ...(thinkingConfig ? { thinkingConfig } : {})
-        };
-
-        // Pass API key via x-goog-api-key header (never in URL query string)
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey
-            },
-            body: JSON.stringify({
-              contents: [{ parts: requestParts }],
-              generationConfig
-            }),
-            signal: controller.signal
-          }
-        );
-
-        const data = await response.json().catch(() => null);
-        if (!response.ok) {
-          lastError = data?.error?.message || `AI unavailable (${response.status})`;
-          if (response.status === 400 && thinkingConfig) continue;
-          if (
-            response.status === 503 ||
-            response.status === 429 ||
-            response.status >= 500 ||
-            response.status === 404 ||
-            response.status === 400 ||
-            response.status === 403
-          ) {
-            break;
-          }
-          return res.status(502).json({ error: 'ระบบ AI ไม่สามารถตอบกลับได้ ลองใหม่อีกครั้ง' });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(7000, remainingMs));
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            contents: [{ parts: requestParts }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
+              maxOutputTokens: 700
+            }
+          }),
+          signal: controller.signal
         }
+      );
 
-        const parts = data?.candidates?.[0]?.content?.parts || [];
-        const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
-        const parsed = safeParseAiJson(textPart?.text);
-        if (!parsed) {
-          lastError = 'AI ส่งรูปแบบข้อมูลไม่ถูกต้อง';
-          break;
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        lastCode = classifyError(response.status, errText);
+        console.error('[parse-food] Gemini fail:', model, response.status, errText.slice(0, 220));
+        if (lastCode === 'auth') break;
+        if (
+          (lastCode === 'overloaded' || lastCode === 'rate_limited') &&
+          DEADLINE_MS - (Date.now() - startedAt) > 2000
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 450));
         }
-
-        const items = sanitizeAndScaleItems(parsed.items, safeMyFoods);
-        if (items.length === 0) {
-          return res.status(422).json({ error: 'ไม่พบรายการอาหาร ลองพิมพ์ชื่ออาหารให้ชัดเจนขึ้นครับ' });
-        }
-
-        return res.status(200).json({ items, model });
-      } catch (err) {
-        lastError = err.name === 'AbortError' ? 'AI ตอบช้าเกินกำหนด' : err.message;
-      } finally {
-        clearTimeout(timer);
+        continue;
       }
+
+      const data = await response.json().catch(() => null);
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
+      const parsed = safeParseAiJson(textPart?.text);
+      if (!parsed) {
+        lastCode = 'overloaded';
+        continue;
+      }
+
+      const items = sanitizeAndScaleItems(parsed.items, safeMyFoods);
+      if (items.length === 0) {
+        return res.status(422).json({ code: 'no_food', error: 'no_food' });
+      }
+
+      return res.status(200).json({ items, model });
+    } catch (err) {
+      lastCode = err.name === 'AbortError' ? 'timeout' : 'overloaded';
+      console.error('[parse-food] Fetch error:', model, err?.name, err?.message);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  console.error('[parse-food] All attempts failed:', lastError);
-  return res.status(503).json({ error: 'AI ไม่ว่างชั่วคราว ลองกดเพิ่มอีกครั้งในอีกสักครู่ครับ' });
+  const httpStatus = lastCode === 'quota_daily' || lastCode === 'rate_limited' ? 429 : 503;
+  return res.status(httpStatus).json({ code: lastCode, error: lastCode });
 }
