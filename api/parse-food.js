@@ -278,7 +278,7 @@ export default async function handler(req, res) {
    - ใส่หน่วยให้ชัดเจนใน food_name เสมอ
 5. อาหารตามสั่งแบบผัด/ทอด บวกน้ำมันผัดตามจริง (~100-150 kcal) ยกเว้นระบุว่าคลีน/ไร้น้ำมัน/ต้ม/นึ่ง/ย่าง
 6. ตรวจสอบความสอดคล้องของตัวเลข: calories ต้องใกล้เคียง (protein_g * 4) + (carbs_g * 4) + (fat_g * 9)
-7. ถ้าข้อความไม่ใช่อาหารเลย ให้ตอบ {"items": []}
+7. ถ้าผู้ใช้พิมพ์อธิบายยาวแบบภาษาพูด (เช่น "ลูกชิ้น 2 ไม้ ลูกชิ้นสีชมพูน่าจะเป็นนม 1 ไม้ รวมเป็น 3 ไม้") ให้เข้าใจบริบทรวม ไม่นับซ้ำ และแตกเป็นรายการอาหารจริงเสมอ — ตอบ {"items": []} เฉพาะกรณีที่ไม่มีอาหารอยู่ในข้อความเลยเท่านั้น
 ${imageInstructions}
 8. ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
 {
@@ -334,7 +334,7 @@ ${buildContextBlock(coachCtx)}
             generationConfig: {
               responseMimeType: 'application/json',
               temperature: 0.1,
-              maxOutputTokens: 700
+              maxOutputTokens: 4096
             }
           }),
           signal: controller.signal
@@ -360,6 +360,7 @@ ${buildContextBlock(coachCtx)}
       const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
       const parsed = safeParseAiJson(textPart?.text);
       if (!parsed) {
+        console.error('[parse-food] Invalid/truncated JSON from', model, (textPart?.text || '').slice(0, 200));
         lastCode = 'overloaded';
         continue;
       }
