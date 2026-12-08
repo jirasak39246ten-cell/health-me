@@ -242,7 +242,20 @@ export default function WorkoutModule() {
   const handleSaveParsedWorkout = async () => {
     if (!supabase || !parsedPreview || savingWorkout) return;
     setSavingWorkout(true);
+    setErrorMsg('');
     try {
+      // Prevent duplicate upload of the exact same TCX workout
+      const isDup = workouts.some(
+        (w) =>
+          w.workout_date === parsedPreview.workout_date &&
+          Number(w.duration_sec || 0) === Number(parsedPreview.duration_sec || 0) &&
+          Math.abs(Number(w.distance_m || 0) - Number(parsedPreview.distance_m || 0)) < 1
+      );
+      if (isDup) {
+        setErrorMsg('ไฟล์นี้เคยบันทึกไปแล้ว');
+        return;
+      }
+
       // Whitelist allowed columns to prevent mass-assignment
       const payload = {
         workout_date: parsedPreview.workout_date,

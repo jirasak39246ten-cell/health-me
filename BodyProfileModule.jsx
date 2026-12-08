@@ -309,6 +309,10 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
           <button type="submit" className="btn btn-primary btn-block">
             บันทึก
           </button>
+
+          <div className="muted" style={{ fontSize: 12, textAlign: 'center' }}>
+            ค่าคำนวณเป็นการประมาณการเบื้องต้น ไม่ใช่คำแนะนำทางการแพทย์
+          </div>
         </form>
       </section>
     </>

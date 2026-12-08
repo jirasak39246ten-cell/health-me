@@ -5,6 +5,21 @@ const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_TEXT_LENGTH = 500;
 const MAX_IMAGE_BASE64_LENGTH = 2_200_000; // ~1.6 MB binary
 
+// Lightweight per-IP rate limit (20 requests / 60s per warm serverless instance)
+const ipHits = new Map();
+function isRateLimited(ip) {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const recent = (ipHits.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 20) {
+    ipHits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  ipHits.set(ip, recent);
+  return false;
+}
+
 let cachedThaiDb = null;
 function loadThaiFoodDb() {
   if (cachedThaiDb) return cachedThaiDb;
@@ -133,6 +148,14 @@ function safeParseAiJson(rawText) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const clientIp =
+    String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+  if (isRateLimited(clientIp)) {
+    return res.status(429).json({ error: 'ส่งคำขอถี่เกินไป รอสักครู่แล้วลองใหม่ครับ' });
   }
 
   const { text = '', imageBase64 = '', mimeType = 'image/jpeg', myFoods = [] } = req.body || {};

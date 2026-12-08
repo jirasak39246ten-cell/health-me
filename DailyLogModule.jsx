@@ -112,10 +112,27 @@ function CalRing({ pct, over }) {
 }
 
 export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, onOpenMenu }) {
-  const today = getLocalDateString();
-  const [logDate, setLogDate] = useState(today);
+  const [today, setToday] = useState(() => getLocalDateString());
+  const [logDate, setLogDate] = useState(() => getLocalDateString());
   const [meals, setMeals] = useState([]);
   const [loadingDay, setLoadingDay] = useState(false);
+
+  // Midnight rollover: update `today` (and `logDate` if still on previous today) when returning to app
+  useEffect(() => {
+    const syncToday = () => {
+      if (document.visibilityState !== 'visible') return;
+      const nowToday = getLocalDateString();
+      setToday((prevToday) => {
+        if (prevToday !== nowToday) {
+          setLogDate((prevLog) => (prevLog === prevToday ? nowToday : prevLog));
+          return nowToday;
+        }
+        return prevToday;
+      });
+    };
+    document.addEventListener('visibilitychange', syncToday);
+    return () => document.removeEventListener('visibilitychange', syncToday);
+  }, []);
 
   // Day Picker Bar & Mini Calendar Popup state
   const [dayPickerOpen, setDayPickerOpen] = useState(false);

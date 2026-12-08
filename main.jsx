@@ -63,6 +63,9 @@ function App() {
   const [myFoods, setMyFoods] = useState([]);
   const [syncStatus, setSyncStatus] = useState('connecting');
   const [dbError, setDbError] = useState('');
+  const [isOffline, setIsOffline] = useState(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [pullDist, setPullDist] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const touchStartRef = useRef(null);
@@ -70,11 +73,19 @@ function App() {
   const pullDistRef = useRef(0);
 
   useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && drawerOpen) setDrawerOpen(false);
     };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [drawerOpen]);
 
   const loadSharedData = useCallback(async () => {
@@ -281,6 +292,9 @@ function App() {
       </aside>
 
       <main className="app-main">
+        {isOffline && (
+          <div className="alert alert-warn">ไม่มีการเชื่อมต่ออินเทอร์เน็ต</div>
+        )}
         {dbError && <div className="alert alert-error">{dbError}</div>}
 
         {activeTab !== 'daily' && (
@@ -297,28 +311,30 @@ function App() {
           </div>
         )}
 
-        {activeTab === 'daily' && (
-          <DailyLogModule
-            goals={goals}
-            myFoods={myFoods}
-            onRefreshShared={loadSharedData}
-            onOpenMenu={() => setDrawerOpen(true)}
-          />
-        )}
+        <ErrorBoundary key={activeTab}>
+          {activeTab === 'daily' && (
+            <DailyLogModule
+              goals={goals}
+              myFoods={myFoods}
+              onRefreshShared={loadSharedData}
+              onOpenMenu={() => setDrawerOpen(true)}
+            />
+          )}
 
-        {activeTab === 'workout' && <WorkoutModule />}
+          {activeTab === 'workout' && <WorkoutModule />}
 
-        {activeTab === 'report' && (
-          <HealthReportModule
-            goals={goals}
-            myFoods={myFoods}
-            onRefreshShared={loadSharedData}
-          />
-        )}
+          {activeTab === 'report' && (
+            <HealthReportModule
+              goals={goals}
+              myFoods={myFoods}
+              onRefreshShared={loadSharedData}
+            />
+          )}
 
-        {activeTab === 'body' && (
-          <BodyProfileModule goals={goals} onRefreshShared={loadSharedData} />
-        )}
+          {activeTab === 'body' && (
+            <BodyProfileModule goals={goals} onRefreshShared={loadSharedData} />
+          )}
+        </ErrorBoundary>
       </main>
     </div>
   );
