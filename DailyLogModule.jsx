@@ -367,11 +367,9 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     } catch (err) {
       const msg =
         err.name === 'AbortError'
-          ? 'AI ตอบช้าเกินไป — กรอกตัวเลขเองด้านล่างได้เลยครับ'
-          : `ใช้ AI ไม่ได้ (${err.message}) — กรอกตัวเลขเองด้านล่างได้เลยครับ`;
+          ? 'AI ตอบช้าเกินไป ลองกดเพิ่มอีกครั้ง หรือกด + กรอกเอง'
+          : `AI ไม่ว่างชั่วคราว (${err.message}) — ลองกดเพิ่มอีกครั้ง หรือกด + กรอกเอง`;
       setParseError(msg);
-      setManualOpen(true);
-      setManualForm((prev) => ({ ...prev, food_name: raw }));
     } finally {
       clearTimeout(timeoutId);
       setParsing(false);

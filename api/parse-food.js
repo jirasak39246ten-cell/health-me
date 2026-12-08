@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 
-const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+const MODEL_CANDIDATES = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-3-flash-preview'
+];
 
 let cachedThaiDb = null;
 function loadThaiFoodDb() {
@@ -229,7 +233,15 @@ ${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedTex
           if (response.status === 400 && thinkingConfig) {
             continue;
           }
-          if (response.status === 404 || response.status === 400 || response.status === 403) {
+          // On high demand (503), rate limit (429), or unavailable (404/403/5xx), fall back to next model
+          if (
+            response.status === 503 ||
+            response.status === 429 ||
+            response.status >= 500 ||
+            response.status === 404 ||
+            response.status === 400 ||
+            response.status === 403
+          ) {
             break;
           }
           return res.status(response.status).json({ error: lastError, detail: data });
