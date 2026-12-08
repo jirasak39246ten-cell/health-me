@@ -58,7 +58,8 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   const [meals, setMeals] = useState([]);
   const [loadingDay, setLoadingDay] = useState(false);
 
-  // Mini Calendar Popup state
+  // Day Picker Bar & Mini Calendar Popup state
+  const [dayPickerOpen, setDayPickerOpen] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
   const [calMonth, setCalMonth] = useState(() => {
     const [y, m] = today.split('-').map(Number);
@@ -127,13 +128,14 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     fetchMonthMealDots();
   }, [fetchMonthMealDots]);
 
-  // Keep active day pill centered in the horizontal iPhone strip
+  // Keep active day pill visible when day picker opens or date changes
   useEffect(() => {
+    if (!dayPickerOpen) return;
     const activeBtn = dayStripRef.current?.querySelector('.iphone-day-pill.active');
     if (activeBtn) {
       activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     }
-  }, [logDate]);
+  }, [logDate, dayPickerOpen]);
 
   const fetchDayData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -478,6 +480,19 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
             =
           </button>
 
+          {logDate !== today && (
+            <button
+              type="button"
+              className="mist-goto-today"
+              onClick={() => {
+                setLogDate(today);
+                setDayPickerOpen(false);
+              }}
+            >
+              กลับวันนี้
+            </button>
+          )}
+
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button
               type="button"
@@ -503,43 +518,57 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
         </div>
 
         <div className="mist-header">
-          <div>
-            <h2 className="notepad-day">{getThaiDayName(logDate)}</h2>
-            <div className="notepad-cals-sub">
-              {totals.calories.toLocaleString()} cals • {formatThaiDate(logDate)}
-            </div>
-          </div>
+          <button
+            type="button"
+            className="mist-day-btn"
+            onClick={() => setDayPickerOpen((v) => !v)}
+          >
+            <h2 className="notepad-day">
+              {logDate === today ? 'วันนี้' : getThaiDayName(logDate)}
+            </h2>
+            {(dayPickerOpen || totals.calories > 0 || logDate !== today) && (
+              <div className="notepad-cals-sub">
+                {totals.calories.toLocaleString()} cals
+              </div>
+            )}
+          </button>
         </div>
 
-        {/* iPhone-style Frosted Glass Horizontal Day Strip + All Calendar Trigger */}
-        <div className="iphone-day-bar">
-          <div className="iphone-day-strip" ref={dayStripRef}>
-            {recentDays.map((d) => {
-              const dayNum = Number(d.split('-')[2]);
-              return (
+        {/* MIST Tap-to-Open Horizontal Day Picker Bar */}
+        {dayPickerOpen && (
+          <div className="iphone-day-bar">
+            <div className="iphone-day-strip" ref={dayStripRef}>
+              <button
+                type="button"
+                className="iphone-day-pill history-link"
+                onClick={() => {
+                  const [y, m] = logDate.split('-').map(Number);
+                  setCalMonth({ year: y, month: m - 1 });
+                  setCalOpen(true);
+                }}
+              >
+                ดูทั้งหมด
+              </button>
+              {recentDays.map((d) => (
                 <button
                   key={d}
                   type="button"
                   className={`iphone-day-pill ${logDate === d ? 'active' : ''}`}
                   onClick={() => setLogDate(d)}
                 >
-                  {getShortThaiDay(d)} {dayNum}
+                  {d === today ? 'วันนี้' : getShortThaiDay(d)}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+            <button
+              type="button"
+              className="iphone-done-btn"
+              onClick={() => setDayPickerOpen(false)}
+            >
+              เสร็จ
+            </button>
           </div>
-          <button
-            type="button"
-            className="iphone-cal-trigger"
-            onClick={() => {
-              const [y, m] = logDate.split('-').map(Number);
-              setCalMonth({ year: y, month: m - 1 });
-              setCalOpen(true);
-            }}
-          >
-            📅 ทั้งหมด
-          </button>
-        </div>
+        )}
 
         {/* Optional Weight & IF Inline Drawer */}
         {healthOpen && (
