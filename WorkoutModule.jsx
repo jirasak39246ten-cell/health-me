@@ -37,13 +37,19 @@ function parseTcxXml(xmlText) {
   const activityType = activityEl?.getAttribute('Sport') || 'Running';
 
   const idText = getFirstTextByLocalName(doc, 'Id');
+  const notesText = getFirstTextByLocalName(doc, 'Notes') || '';
   const laps = getElementsByLocalName(doc, 'Lap');
   const lapStart = laps[0]?.getAttribute('StartTime');
   const isoSource = lapStart || idText;
 
   let workoutDate = getLocalDateString();
   if (isoSource) {
-    const parsedDate = new Date(isoSource);
+    // Handle Thai Buddhist Era year exported by Zepp on Thai iOS (e.g., 2569 -> 2026)
+    const normalizedIso = isoSource.replace(/^(\d{4})-/, (_, yStr) => {
+      const yNum = Number(yStr);
+      return `${yNum > 2400 ? yNum - 543 : yNum}-`;
+    });
+    const parsedDate = new Date(normalizedIso);
     if (!Number.isNaN(parsedDate.getTime())) {
       workoutDate = getLocalDateString(parsedDate);
     }
@@ -117,7 +123,7 @@ function parseTcxXml(xmlText) {
     max_hr: maxHr,
     avg_cadence: avgCadence,
     calories_burned: Math.round(totalCalories),
-    note: ''
+    note: notesText
   };
 }
 
