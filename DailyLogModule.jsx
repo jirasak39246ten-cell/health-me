@@ -231,10 +231,12 @@ export default function DailyLogModule({
     fat_g: ''
   });
 
-  // Expanded/editing meal row (with baseline for auto quantity scaling)
+  // Expanded/editing meal row (with baseline for auto quantity scaling & AI recalc)
   const [expandedMealId, setExpandedMealId] = useState(null);
   const [editMealForm, setEditMealForm] = useState({});
+  const [recalcBusy, setRecalcBusy] = useState(false);
   const editBaseRef = useRef(null);
+  const editMacrosTouchedRef = useRef(false);
   const photoInputRef = useRef(null);
 
   const [statusMsg, setStatusMsg] = useState('');
@@ -733,7 +735,9 @@ export default function DailyLogModule({
     }
     setExpandedMealId(meal.id);
     const baseQty = extractFoodQty(meal.food_name);
+    editMacrosTouchedRef.current = false;
     editBaseRef.current = {
+      origName: String(meal.food_name || '').trim(),
       qty: baseQty,
       calories: Number(meal.calories || 0),
       protein_g: Number(meal.protein_g || 0),
@@ -782,16 +786,95 @@ export default function DailyLogModule({
     applyScaledMealQty(nextName, nextQty);
   };
 
+  const stripNumbersForCompare = (s) =>
+    String(s || '')
+      .replace(/7-11/g, '__SEVEN__')
+      .replace(/\d+(?:\.\d+)?/g, '')
+      .replace(/\s+/g, '')
+      .toLowerCase();
+
+  const recalcEditedMealWithAi = async (foodNameText) => {
+    const res = await fetch('/api/parse-food', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: foodNameText, myFoods })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(data.items) || data.items.length === 0) {
+      throw new Error(data?.code || data?.error || 'overloaded');
+    }
+    const merged = data.items.reduce(
+      (acc, it) => ({
+        calories: acc.calories + Math.round(Number(it.calories || 0)),
+        protein_g: Number((acc.protein_g + Number(it.protein_g || 0)).toFixed(1)),
+        carbs_g: Number((acc.carbs_g + Number(it.carbs_g || 0)).toFixed(1)),
+        fat_g: Number((acc.fat_g + Number(it.fat_g || 0)).toFixed(1))
+      }),
+      { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
+    );
+    return merged;
+  };
+
+  const handleRecalcEditClick = async () => {
+    const name = String(editMealForm.food_name || '').trim();
+    if (!name || recalcBusy) return;
+    setRecalcBusy(true);
+    setParseError('');
+    try {
+      const merged = await recalcEditedMealWithAi(name);
+      const newQty = extractFoodQty(name);
+      editBaseRef.current = {
+        origName: name,
+        qty: newQty,
+        ...merged
+      };
+      editMacrosTouchedRef.current = false;
+      setEditMealForm((prev) => ({ ...prev, ...merged }));
+      showToast('คำนวณค่าโภชนาการใหม่แล้ว');
+    } catch (err) {
+      setParseError(formatAiError(err.message));
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
+
   const handleSaveEditMeal = async (mealId) => {
-    if (!supabase) return;
+    if (!supabase || recalcBusy) return;
+    const newName = String(editMealForm.food_name || '').trim();
+    if (!newName) return;
+
+    let finalVals = {
+      food_name: newName,
+      calories: Math.round(Number(editMealForm.calories) || 0),
+      protein_g: Number(editMealForm.protein_g) || 0,
+      carbs_g: Number(editMealForm.carbs_g) || 0,
+      fat_g: Number(editMealForm.fat_g) || 0
+    };
+
+    // If the user changed the food words (e.g. "ลูกชิ้น" -> "ลูกชิ้นทอด") without editing macro numbers manually,
+    // automatically recalculate nutrition with AI before saving!
+    const origName = editBaseRef.current?.origName || '';
+    const wordsChanged =
+      stripNumbersForCompare(newName) !== stripNumbersForCompare(origName);
+    if (wordsChanged && !editMacrosTouchedRef.current) {
+      setRecalcBusy(true);
+      setParseError('');
+      try {
+        const merged = await recalcEditedMealWithAi(newName);
+        finalVals = { food_name: newName, ...merged };
+      } catch (err) {
+        setParseError(formatAiError(err.message));
+        setRecalcBusy(false);
+        return;
+      } finally {
+        setRecalcBusy(false);
+      }
+    }
+
     const { error } = await supabase
       .from('meals')
       .update({
-        food_name: editMealForm.food_name.trim(),
-        calories: Math.round(Number(editMealForm.calories) || 0),
-        protein_g: Number(editMealForm.protein_g) || 0,
-        carbs_g: Number(editMealForm.carbs_g) || 0,
-        fat_g: Number(editMealForm.fat_g) || 0,
+        ...finalVals,
         is_edited: true
       })
       .eq('id', mealId);
@@ -803,6 +886,7 @@ export default function DailyLogModule({
     setExpandedMealId(null);
     showToast('อัปเดตตัวเลขแล้ว');
     fetchDayData();
+    reloadCoach();
   };
 
   const handleCopyYesterday = async () => {
@@ -1259,9 +1343,10 @@ export default function DailyLogModule({
                           type="number"
                           className="input"
                           value={editMealForm.calories}
-                          onChange={(e) =>
-                            setEditMealForm({ ...editMealForm, calories: e.target.value })
-                          }
+                          onChange={(e) => {
+                            editMacrosTouchedRef.current = true;
+                            setEditMealForm({ ...editMealForm, calories: e.target.value });
+                          }}
                         />
                       </div>
                       <div>
@@ -1271,9 +1356,10 @@ export default function DailyLogModule({
                           step="0.1"
                           className="input"
                           value={editMealForm.protein_g}
-                          onChange={(e) =>
-                            setEditMealForm({ ...editMealForm, protein_g: e.target.value })
-                          }
+                          onChange={(e) => {
+                            editMacrosTouchedRef.current = true;
+                            setEditMealForm({ ...editMealForm, protein_g: e.target.value });
+                          }}
                         />
                       </div>
                       <div>
@@ -1283,9 +1369,10 @@ export default function DailyLogModule({
                           step="0.1"
                           className="input"
                           value={editMealForm.carbs_g}
-                          onChange={(e) =>
-                            setEditMealForm({ ...editMealForm, carbs_g: e.target.value })
-                          }
+                          onChange={(e) => {
+                            editMacrosTouchedRef.current = true;
+                            setEditMealForm({ ...editMealForm, carbs_g: e.target.value });
+                          }}
                         />
                       </div>
                       <div>
@@ -1295,9 +1382,10 @@ export default function DailyLogModule({
                           step="0.1"
                           className="input"
                           value={editMealForm.fat_g}
-                          onChange={(e) =>
-                            setEditMealForm({ ...editMealForm, fat_g: e.target.value })
-                          }
+                          onChange={(e) => {
+                            editMacrosTouchedRef.current = true;
+                            setEditMealForm({ ...editMealForm, fat_g: e.target.value });
+                          }}
                         />
                       </div>
                     </div>
@@ -1306,8 +1394,17 @@ export default function DailyLogModule({
                         type="button"
                         className="btn btn-primary btn-sm"
                         onClick={() => handleSaveEditMeal(meal.id)}
+                        disabled={recalcBusy}
                       >
-                        บันทึก
+                        {recalcBusy ? 'กำลังคำนวณ...' : 'บันทึก'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleRecalcEditClick}
+                        disabled={recalcBusy}
+                      >
+                        ✨ คำนวณใหม่
                       </button>
                       <button
                         type="button"
