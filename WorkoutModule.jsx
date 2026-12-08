@@ -138,7 +138,7 @@ function formatPace(durationSec, distanceM) {
   return `${min}:${String(sec).padStart(2, '0')} /km`;
 }
 
-export default function WorkoutModule({ goals }) {
+export default function WorkoutModule() {
   const [workouts, setWorkouts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [parsedPreview, setParsedPreview] = useState(null);
@@ -198,18 +198,6 @@ export default function WorkoutModule({ goals }) {
     };
   }, [fetchWorkouts]);
 
-  // Alcohol-free streak
-  const streakDays = useMemo(() => {
-    const startStr = goals?.alcohol_free_start_date;
-    if (!startStr) return 0;
-    const [sy, sm, sd] = startStr.split('-').map(Number);
-    const start = new Date(sy, sm - 1, sd);
-    const now = new Date();
-    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const diff = Math.floor((todayLocal - start) / (1000 * 60 * 60 * 24));
-    return Math.max(0, diff + 1);
-  }, [goals?.alcohol_free_start_date]);
-
   const handleTcxFile = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -232,7 +220,7 @@ export default function WorkoutModule({ goals }) {
       return;
     }
     setParsedPreview(null);
-    showToast('บันทึกสถิติการออกกำลังกายแล้ว');
+    showToast('บันทึกแล้ว');
     fetchWorkouts();
   };
 
@@ -266,7 +254,7 @@ export default function WorkoutModule({ goals }) {
       calories_burned: '',
       note: ''
     });
-    showToast('บันทึกการออกกำลังกายแล้ว');
+    showToast('บันทึกแล้ว');
     fetchWorkouts();
   };
 
@@ -289,30 +277,16 @@ export default function WorkoutModule({ goals }) {
       {toastMsg && <div className="alert alert-success">{toastMsg}</div>}
       {errorMsg && <div className="alert alert-error">{errorMsg}</div>}
 
-      {/* Alcohol-Free Streak */}
-      <section className="card streak-hero">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <div style={{ fontSize: 14, opacity: 0.9 }}>🔥 สตรีคงดแอลกอฮอล์ต่อเนื่อง</div>
-            <div className="streak-number">{streakDays} วัน</div>
-            <div style={{ fontSize: 13, opacity: 0.85 }}>
-              เริ่มนับตั้งแต่ {formatThaiDate(goals?.alcohol_free_start_date)}
-            </div>
-          </div>
-          <div style={{ fontSize: 42 }}>💪</div>
-        </div>
-      </section>
-
       {/* Upload .tcx */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">⌚ อัปโหลดไฟล์ .tcx (Amazfit / Zepp)</h2>
+          <h2 className="card-title">อัปโหลด .tcx</h2>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => setManualOpen((v) => !v)}
           >
-            {manualOpen ? 'ปิดกรอกเอง' : 'กรอกเอง'}
+            {manualOpen ? 'ปิด' : 'กรอกเอง'}
           </button>
         </div>
 
@@ -332,8 +306,7 @@ export default function WorkoutModule({ goals }) {
           }}
         >
           <span style={{ fontSize: 28 }}>📂</span>
-          <strong>แตะเพื่อเลือกไฟล์ .tcx</strong>
-          <span className="muted">อ่านค่าเวลา ระยะทาง ชีพจร รอบขา และแคลอรีอัตโนมัติ</span>
+          <strong>เลือกไฟล์ .tcx</strong>
           <input
             type="file"
             accept=".tcx,.xml"

@@ -195,32 +195,6 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
   const [meals, setMeals] = useState([]);
   const [workouts, setWorkouts] = useState([]);
 
-  // Goal edit form
-  const [goalForm, setGoalForm] = useState({
-    target_weight_kg: goals.target_weight_kg,
-    target_calories: goals.target_calories,
-    target_protein_g: goals.target_protein_g,
-    alcohol_free_start_date: goals.alcohol_free_start_date
-  });
-
-  // BMR / TDEE body profile (saved in localStorage so no DB schema change needed)
-  const [bodyProfile, setBodyProfile] = useState(() => {
-    try {
-      const saved = localStorage.getItem('healthme_body_profile');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore storage errors
-    }
-    return {
-      gender: 'male',
-      age: 35,
-      height_cm: 175,
-      weight_kg: 93.5,
-      activity: 1.375,
-      deficit: 500
-    };
-  });
-
   // my_foods management
   const [foodSearch, setFoodSearch] = useState('');
   const [newFood, setNewFood] = useState({
@@ -241,15 +215,6 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
 
   const [toastMsg, setToastMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
-
-  useEffect(() => {
-    setGoalForm({
-      target_weight_kg: goals.target_weight_kg,
-      target_calories: goals.target_calories,
-      target_protein_g: goals.target_protein_g,
-      alcohol_free_start_date: goals.alcohol_free_start_date
-    });
-  }, [goals]);
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -359,56 +324,6 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
     return { avgCal, avgPro, latestWeight, totalDistKm };
   }, [chartSeries, workouts]);
 
-  // BMR / TDEE calculation (Mifflin-St Jeor)
-  const tdeeStats = useMemo(() => {
-    const w = Number(bodyProfile.weight_kg) || 0;
-    const h = Number(bodyProfile.height_cm) || 0;
-    const a = Number(bodyProfile.age) || 0;
-    if (!w || !h || !a) return null;
-    const base = 10 * w + 6.25 * h - 5 * a + (bodyProfile.gender === 'male' ? 5 : -161);
-    const bmr = Math.round(base);
-    const tdee = Math.round(base * Number(bodyProfile.activity || 1.2));
-    const recommendedCal = Math.max(1200, Math.round((tdee - Number(bodyProfile.deficit || 0)) / 10) * 10);
-    const recommendedPro = Math.round(Number(goalForm.target_weight_kg || w) * 1.3);
-    return { bmr, tdee, recommendedCal, recommendedPro };
-  }, [bodyProfile, goalForm.target_weight_kg]);
-
-  const handleSaveBodyAndCalories = async (e) => {
-    e.preventDefault();
-    if (!tdeeStats) return;
-    try {
-      localStorage.setItem('healthme_body_profile', JSON.stringify(bodyProfile));
-    } catch {
-      // ignore storage errors
-    }
-
-    const updatedForm = {
-      ...goalForm,
-      target_calories: tdeeStats.recommendedCal,
-      target_protein_g: tdeeStats.recommendedPro
-    };
-    setGoalForm(updatedForm);
-
-    if (!supabase) return;
-    const { error } = await supabase
-      .from('health_goals')
-      .update({
-        target_weight_kg: Number(updatedForm.target_weight_kg),
-        target_calories: Number(updatedForm.target_calories),
-        target_protein_g: Number(updatedForm.target_protein_g),
-        alcohol_free_start_date: updatedForm.alcohol_free_start_date,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', goals.id || 1);
-
-    if (error) {
-      setErrMsg(`บันทึกไม่สำเร็จ: ${error.message}`);
-      return;
-    }
-    showToast(`บันทึกแล้ว: ต้องการ ${tdeeStats.recommendedCal} kcal / วัน`);
-    onRefreshShared?.();
-  };
-
   const handleAddMyFood = async (e) => {
     e.preventDefault();
     if (!supabase || !newFood.food_name.trim()) return;
@@ -517,7 +432,7 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
       {/* Summary & Chart */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">📈 แนวโน้มน้ำหนัก & แคลอรี</h2>
+          <h2 className="card-title">แนวโน้มน้ำหนัก & แคลอรี</h2>
           <select
             className="select"
             style={{ width: 'auto', minHeight: 36, padding: '4px 10px' }}
@@ -539,7 +454,7 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
             </div>
           </div>
           <div className="stat-box">
-            <div className="stat-label">ห่างเป้า ({goals.target_weight_kg})</div>
+            <div className="stat-label">ห่างเป้า</div>
             <div className="stat-val">
               {summary.latestWeight != null
                 ? `${(summary.latestWeight - goals.target_weight_kg).toFixed(1)} kg`
@@ -563,160 +478,10 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
         />
       </section>
 
-      {/* Body Profile & Daily Calorie Calculator */}
-      <section className="card">
-        <div className="card-header">
-          <h2 className="card-title">🧮 ข้อมูลร่างกาย & คำนวณแคลต่อวัน</h2>
-          {summary.latestWeight != null && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                setBodyProfile((p) => ({ ...p, weight_kg: summary.latestWeight }))
-              }
-            >
-              ดึงน้ำหนักล่าสุด ({summary.latestWeight} kg)
-            </button>
-          )}
-        </div>
-
-        <form
-          onSubmit={handleSaveBodyAndCalories}
-          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
-        >
-          <div className="grid-4">
-            <div>
-              <label className="field-label">เพศ</label>
-              <select
-                className="select"
-                value={bodyProfile.gender}
-                onChange={(e) => setBodyProfile({ ...bodyProfile, gender: e.target.value })}
-              >
-                <option value="male">ชาย</option>
-                <option value="female">หญิง</option>
-              </select>
-            </div>
-            <div>
-              <label className="field-label">อายุ (ปี)</label>
-              <input
-                type="number"
-                className="input"
-                value={bodyProfile.age}
-                onChange={(e) => setBodyProfile({ ...bodyProfile, age: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <label className="field-label">ส่วนสูง (ซม.)</label>
-              <input
-                type="number"
-                className="input"
-                value={bodyProfile.height_cm}
-                onChange={(e) => setBodyProfile({ ...bodyProfile, height_cm: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <label className="field-label">น้ำหนัก (กก.)</label>
-              <input
-                type="number"
-                step="0.1"
-                className="input"
-                value={bodyProfile.weight_kg}
-                onChange={(e) => setBodyProfile({ ...bodyProfile, weight_kg: e.target.value })}
-                required
-              />
-            </div>
-          </div>
-
-          <div className="grid-2">
-            <div>
-              <label className="field-label">ระดับกิจกรรม</label>
-              <select
-                className="select"
-                value={bodyProfile.activity}
-                onChange={(e) =>
-                  setBodyProfile({ ...bodyProfile, activity: Number(e.target.value) })
-                }
-              >
-                <option value={1.2}>นั่งทำงาน / ออกกำลังกายน้อย</option>
-                <option value={1.375}>เดิน/ออกกำลังกายเบา 1-3 วัน/สัปดาห์</option>
-                <option value={1.55}>ออกกำลังกายปานกลาง 3-5 วัน/สัปดาห์</option>
-                <option value={1.725}>ออกกำลังกายหนัก 6-7 วัน/สัปดาห์</option>
-              </select>
-            </div>
-            <div>
-              <label className="field-label">รูปแบบการกิน</label>
-              <select
-                className="select"
-                value={bodyProfile.deficit}
-                onChange={(e) =>
-                  setBodyProfile({ ...bodyProfile, deficit: Number(e.target.value) })
-                }
-              >
-                <option value={0}>รักษาน้ำหนัก (ใช้เต็ม TDEE)</option>
-                <option value={300}>ลดช้าๆ สบายๆ (-300 kcal)</option>
-                <option value={500}>ลดไขมันมาตรฐาน (-500 kcal)</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid-2">
-            <div>
-              <label className="field-label">น้ำหนักที่ต้องการ (กก.)</label>
-              <input
-                type="number"
-                step="0.1"
-                className="input"
-                value={goalForm.target_weight_kg}
-                onChange={(e) =>
-                  setGoalForm({ ...goalForm, target_weight_kg: e.target.value })
-                }
-              />
-            </div>
-            <div>
-              <label className="field-label">วันเริ่มงดแอลกอฮอล์</label>
-              <input
-                type="date"
-                className="input"
-                value={goalForm.alcohol_free_start_date}
-                onChange={(e) =>
-                  setGoalForm({ ...goalForm, alcohol_free_start_date: e.target.value })
-                }
-              />
-            </div>
-          </div>
-
-          {tdeeStats && (
-            <div className="grid-3">
-              <div className="stat-box">
-                <div className="stat-label">BMR พื้นฐาน</div>
-                <div className="stat-val">{tdeeStats.bmr.toLocaleString()} kcal</div>
-              </div>
-              <div className="stat-box">
-                <div className="stat-label">TDEE ใช้จริง/วัน</div>
-                <div className="stat-val">{tdeeStats.tdee.toLocaleString()} kcal</div>
-              </div>
-              <div className="stat-box" style={{ borderColor: 'var(--primary)' }}>
-                <div className="stat-label">ควรทานวันละ</div>
-                <div className="stat-val" style={{ color: 'var(--primary)' }}>
-                  {tdeeStats.recommendedCal.toLocaleString()} kcal
-                </div>
-              </div>
-            </div>
-          )}
-
-          <button type="submit" className="btn btn-primary btn-block">
-            💾 คำนวณและบันทึก ({tdeeStats?.recommendedCal || goals.target_calories} kcal / โปรตีน{' '}
-            {tdeeStats?.recommendedPro || goals.target_protein_g}g ต่อวัน)
-          </button>
-        </form>
-      </section>
-
       {/* my_foods Manager */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">🍱 คลังเมนูประจำ ({myFoods.length})</h2>
+          <h2 className="card-title">คลังเมนูประจำ</h2>
         </div>
 
         <input
@@ -894,7 +659,7 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
       {/* Health Checkup PDF */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">📄 ผลตรวจสุขภาพ (PDF)</h2>
+          <h2 className="card-title">ผลตรวจสุขภาพ</h2>
           <label className="btn btn-soft btn-sm" style={{ cursor: 'pointer' }}>
             {uploadingPdf ? 'กำลังอัปโหลด...' : '+ อัปโหลด PDF'}
             <input

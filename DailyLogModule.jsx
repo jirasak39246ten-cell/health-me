@@ -486,12 +486,8 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                 setHealthOpen((v) => !v);
                 setManualOpen(false);
               }}
-              title="น้ำหนัก & IF"
             >
-              ⚖️{' '}
-              {healthForm.weight_morning_kg
-                ? `${healthForm.weight_morning_kg}kg`
-                : 'IF'}
+              ⚖️ IF
             </button>
             <button
               type="button"
@@ -500,7 +496,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                 setManualOpen((v) => !v);
                 setHealthOpen(false);
               }}
-              title="กรอกเลขเอง"
             >
               {manualOpen ? '✕' : '+ กรอกเอง'}
             </button>
@@ -512,7 +507,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
             <h2 className="notepad-day">{getThaiDayName(logDate)}</h2>
             <div className="notepad-cals-sub">
               {totals.calories.toLocaleString()} cals • {formatThaiDate(logDate)}
-              {logDate === today ? ' (วันนี้)' : ''}
             </div>
           </div>
         </div>
@@ -522,7 +516,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
           <div className="iphone-day-strip" ref={dayStripRef}>
             {recentDays.map((d) => {
               const dayNum = Number(d.split('-')[2]);
-              const isToday = d === today;
               return (
                 <button
                   key={d}
@@ -531,7 +524,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                   onClick={() => setLogDate(d)}
                 >
                   {getShortThaiDay(d)} {dayNum}
-                  {isToday ? ' (วันนี้)' : ''}
                 </button>
               );
             })}
@@ -565,12 +557,12 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 15 }}>⚖️ น้ำหนัก & ช่วงเวลา IF</strong>
+              <strong style={{ fontSize: 15 }}>น้ำหนัก & IF</strong>
               {ifDuration && <span className="pill green">IF {ifDuration}</span>}
             </div>
             <div className="grid-2">
               <div>
-                <label className="field-label">น้ำหนักเช้า (kg)</label>
+                <label className="field-label">น้ำหนักเช้า</label>
                 <input
                   type="number"
                   step="0.05"
@@ -583,7 +575,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                 />
               </div>
               <div>
-                <label className="field-label">น้ำหนักเย็น (kg)</label>
+                <label className="field-label">น้ำหนักเย็น</label>
                 <input
                   type="number"
                   step="0.05"
@@ -598,7 +590,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
             </div>
             <div className="grid-2">
               <div>
-                <label className="field-label">เริ่มอด (IF Start)</label>
+                <label className="field-label">เริ่มอด</label>
                 <input
                   type="time"
                   className="input"
@@ -609,7 +601,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                 />
               </div>
               <div>
-                <label className="field-label">มื้อแรก (IF End)</label>
+                <label className="field-label">มื้อแรก</label>
                 <input
                   type="time"
                   className="input"
@@ -620,70 +612,46 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                 />
               </div>
             </div>
-            <div className="grid-2" style={{ alignItems: 'end' }}>
-              <div>
-                <label className="field-label">น้ำดื่ม (ลิตร)</label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      setHealthForm((f) => ({
-                        ...f,
-                        water_liters: Math.max(0, (Number(f.water_liters) || 0) - 0.5).toFixed(1)
-                      }))
-                    }
-                  >
-                    -0.5
-                  </button>
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="input"
-                    value={healthForm.water_liters}
-                    onChange={(e) =>
-                      setHealthForm({ ...healthForm, water_liters: e.target.value })
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      setHealthForm((f) => ({
-                        ...f,
-                        water_liters: ((Number(f.water_liters) || 0) + 0.5).toFixed(1)
-                      }))
-                    }
-                  >
-                    +0.5
-                  </button>
-                </div>
-              </div>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  minHeight: 44,
-                  padding: '0 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--border)',
-                  background: 'var(--surface)',
-                  cursor: 'pointer'
-                }}
-              >
+            <div>
+              <label className="field-label">น้ำดื่ม</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setHealthForm((f) => ({
+                      ...f,
+                      water_liters: Math.max(0, (Number(f.water_liters) || 0) - 0.5).toFixed(1)
+                    }))
+                  }
+                >
+                  -0.5
+                </button>
                 <input
-                  type="checkbox"
-                  checked={healthForm.alcohol_free}
+                  type="number"
+                  step="0.1"
+                  className="input"
+                  value={healthForm.water_liters}
                   onChange={(e) =>
-                    setHealthForm({ ...healthForm, alcohol_free: e.target.checked })
+                    setHealthForm({ ...healthForm, water_liters: e.target.value })
                   }
                 />
-                <span style={{ fontWeight: 600, fontSize: 14 }}>งดแอลกอฮอล์</span>
-              </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setHealthForm((f) => ({
+                      ...f,
+                      water_liters: ((Number(f.water_liters) || 0) + 0.5).toFixed(1)
+                    }))
+                  }
+                >
+                  +0.5
+                </button>
+              </div>
             </div>
             <button type="submit" className="btn btn-primary btn-block" disabled={savingHealth}>
-              {savingHealth ? 'กำลังบันทึก...' : '💾 บันทึกน้ำหนัก & IF'}
+              {savingHealth ? 'กำลังบันทึก...' : 'บันทึก'}
             </button>
           </form>
         )}

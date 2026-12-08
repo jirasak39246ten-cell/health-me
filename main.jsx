@@ -5,6 +5,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient.js';
 import DailyLogModule from './DailyLogModule.jsx';
 import WorkoutModule from './WorkoutModule.jsx';
 import HealthReportModule from './HealthReportModule.jsx';
+import BodyProfileModule from './BodyProfileModule.jsx';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -21,13 +22,13 @@ class ErrorBoundary extends Component {
       return (
         <div className="app-main">
           <div className="card">
-            <h2 className="card-title">เกิดข้อผิดพลาดในแอป</h2>
+            <h2 className="card-title">เกิดข้อผิดพลาด</h2>
             <p className="muted">{this.state.error?.message || 'Unknown error'}</p>
             <button
               className="btn btn-primary"
               onClick={() => window.location.reload()}
             >
-              รีเฟรชหน้าเว็บ
+              รีเฟรช
             </button>
           </div>
         </div>
@@ -43,6 +44,12 @@ const DEFAULT_GOALS = {
   target_calories: 1800,
   target_protein_g: 120,
   alcohol_free_start_date: '2026-12-01'
+};
+
+const PAGE_TITLES = {
+  workout: 'ออกกำลังกาย',
+  report: 'สรุปผล',
+  body: 'ข้อมูลร่างกาย'
 };
 
 function App() {
@@ -78,7 +85,7 @@ function App() {
       setDbError('');
     } catch (err) {
       setSyncStatus('offline');
-      setDbError(err.message || 'ไม่สามารถเชื่อมต่อ Supabase ได้');
+      setDbError(err.message || 'เชื่อมต่อไม่ได้');
     }
   }, []);
 
@@ -129,7 +136,6 @@ function App() {
 
     if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
 
-    // Swipe right -> open drawer; Swipe left -> close drawer
     if (dx > 0 && !drawerOpen) {
       setDrawerOpen(true);
     } else if (dx < 0 && drawerOpen) {
@@ -149,12 +155,11 @@ function App() {
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      {/* Slide-out Left Drawer (MIST style) */}
       <div
         className={`drawer-backdrop ${drawerOpen ? 'open' : ''}`}
         onClick={() => setDrawerOpen(false)}
       />
-      <aside className={`drawer-panel ${drawerOpen ? 'open' : ''}`} aria-label="เมนูนำทาง">
+      <aside className={`drawer-panel ${drawerOpen ? 'open' : ''}`} aria-label="เมนู">
         <div>
           <div style={{ padding: '0 14px 14px', fontWeight: 700, fontSize: 19 }}>
             Health Me
@@ -183,7 +188,15 @@ function App() {
               onClick={() => selectTab('report')}
             >
               <span>📊</span>
-              <span>สรุปผล & คำนวณแคล</span>
+              <span>สรุปผล</span>
+            </button>
+            <button
+              type="button"
+              className={`drawer-item ${activeTab === 'body' ? 'active' : ''}`}
+              onClick={() => selectTab('body')}
+            >
+              <span>🧮</span>
+              <span>ข้อมูลร่างกาย</span>
             </button>
           </nav>
         </div>
@@ -192,26 +205,11 @@ function App() {
           <span className={`sync-badge ${syncStatus === 'connected' ? '' : 'offline'}`}>
             {syncStatus === 'connected' ? '● Synced' : '○ Setup'}
           </span>
-          <div className="muted" style={{ fontSize: 12 }}>
-            เป้า {goals.target_weight_kg} kg • {goals.target_calories} kcal •{' '}
-            {goals.target_protein_g}g โปรตีน
-          </div>
         </div>
       </aside>
 
       <main className="app-main">
-        {!isSupabaseConfigured && (
-          <div className="alert alert-warn">
-            <strong>ยังไม่ได้ตั้งค่า Environment Variables:</strong> ใส่{' '}
-            <code>VITE_SUPABASE_URL</code> และ <code>VITE_SUPABASE_ANON_KEY</code>
-          </div>
-        )}
-
-        {dbError && (
-          <div className="alert alert-error">
-            <strong>Supabase แจ้งเตือน:</strong> {dbError}
-          </div>
-        )}
+        {dbError && <div className="alert alert-error">{dbError}</div>}
 
         {activeTab !== 'daily' && (
           <div className="subpage-topbar">
@@ -223,9 +221,7 @@ function App() {
             >
               =
             </button>
-            <h1 className="subpage-title">
-              {activeTab === 'workout' ? 'ออกกำลังกาย' : 'สรุปผล & คลังเมนู'}
-            </h1>
+            <h1 className="subpage-title">{PAGE_TITLES[activeTab]}</h1>
           </div>
         )}
 
@@ -238,7 +234,7 @@ function App() {
           />
         )}
 
-        {activeTab === 'workout' && <WorkoutModule goals={goals} />}
+        {activeTab === 'workout' && <WorkoutModule />}
 
         {activeTab === 'report' && (
           <HealthReportModule
@@ -246,6 +242,10 @@ function App() {
             myFoods={myFoods}
             onRefreshShared={loadSharedData}
           />
+        )}
+
+        {activeTab === 'body' && (
+          <BodyProfileModule goals={goals} onRefreshShared={loadSharedData} />
         )}
       </main>
     </div>
