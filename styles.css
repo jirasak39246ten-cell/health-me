@@ -59,59 +59,107 @@ textarea {
 .app-shell {
   min-height: 100vh;
   padding-top: var(--safe-top);
-  padding-bottom: calc(var(--nav-height) + var(--safe-bottom) + 20px);
+  padding-bottom: calc(var(--safe-bottom) + 16px);
+  background: var(--surface);
 }
 
-.app-header {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--border);
-  padding: 12px 16px;
-}
-
-.app-header-inner {
-  max-width: 720px;
+.app-main {
+  max-width: 680px;
   margin: 0 auto;
+  padding: 12px 14px 16px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 12px;
 }
 
-.brand {
+/* MIST Slide-out Left Drawer */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.drawer-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.drawer-panel {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(290px, 78vw);
+  z-index: 70;
+  background: var(--surface);
+  padding: calc(var(--safe-top) + 22px) 16px calc(var(--safe-bottom) + 20px);
+  box-shadow: 4px 0 28px rgba(15, 23, 42, 0.14);
+  transform: translateX(-100%);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.drawer-panel.open {
+  transform: translateX(0);
+}
+
+.drawer-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drawer-item {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 10px;
+  transition: background-color 0.15s;
 }
 
-.brand-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #0f766e, #14b8a6);
-  color: #fff;
-  display: grid;
-  place-items: center;
+.drawer-item:hover {
+  background: var(--surface-soft);
+}
+
+.drawer-item.active {
+  background: #f1f5f9;
   font-weight: 700;
-  font-size: 18px;
 }
 
-.brand-title {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1.15;
+.drawer-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 10px 0;
 }
 
-.brand-subtitle {
-  font-size: 12px;
-  color: var(--text-muted);
+.drawer-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .sync-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
   font-size: 12px;
   font-weight: 600;
   padding: 4px 10px;
@@ -125,13 +173,17 @@ textarea {
   color: var(--accent-amber);
 }
 
-.app-main {
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 14px 14px 24px;
+.subpage-topbar {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 2px 6px;
+}
+
+.subpage-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
 }
 
 /* Cards */
@@ -597,12 +649,33 @@ textarea {
 /* Minimalist MIST-style Food Log */
 .mist-container {
   background: var(--surface);
-  border-radius: 24px;
-  padding: 18px 18px 20px;
-  min-height: calc(100vh - 220px);
+  padding: 4px 4px 80px;
+  min-height: calc(100vh - 110px);
   display: flex;
   flex-direction: column;
-  box-shadow: var(--shadow-sm);
+}
+
+.mist-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.mist-circle-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
 }
 
 .mist-header {
@@ -610,12 +683,12 @@ textarea {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .mist-icon-btn {
-  min-height: 38px;
-  min-width: 38px;
+  min-height: 36px;
+  min-width: 36px;
   padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -628,7 +701,7 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
 }
 
 .mist-icon-btn.active {
@@ -639,14 +712,14 @@ textarea {
 
 .mist-suggest-bar {
   position: sticky;
-  bottom: calc(var(--nav-height) + var(--safe-bottom) + 74px);
+  bottom: calc(var(--safe-bottom) + 74px);
   z-index: 26;
-  background: rgba(255, 255, 255, 0.97);
+  background: rgba(255, 255, 255, 0.98);
   backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 6px 10px;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.1);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -806,15 +879,19 @@ textarea {
 
 /* Floating Macro Summary Pill */
 .floating-macro-bar {
-  position: sticky;
-  bottom: calc(var(--nav-height) + var(--safe-bottom) + 10px);
+  position: fixed;
+  left: 14px;
+  right: 14px;
+  max-width: 652px;
+  margin: 0 auto;
+  bottom: calc(var(--safe-bottom) + 12px);
   z-index: 25;
-  background: rgba(255, 255, 255, 0.96);
+  background: rgba(255, 255, 255, 0.97);
   backdrop-filter: blur(12px);
   border: 1px solid var(--border);
-  border-radius: 20px;
+  border-radius: 22px;
   padding: 10px 14px;
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.1);
   display: flex;
   align-items: center;
   justify-content: space-between;

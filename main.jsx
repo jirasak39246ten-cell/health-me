@@ -1,4 +1,4 @@
-import React, { Component, useEffect, useState, useCallback } from 'react';
+import React, { Component, useEffect, useState, useCallback, useRef } from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles.css';
 import { supabase, isSupabaseConfigured } from './supabaseClient.js';
@@ -45,15 +45,14 @@ const DEFAULT_GOALS = {
   alcohol_free_start_date: '2026-12-01'
 };
 
-const TAB_ORDER = ['daily', 'workout', 'report'];
-
 function App() {
   const [activeTab, setActiveTab] = useState('daily');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [goals, setGoals] = useState(DEFAULT_GOALS);
   const [myFoods, setMyFoods] = useState([]);
   const [syncStatus, setSyncStatus] = useState('connecting');
   const [dbError, setDbError] = useState('');
-  const touchStartRef = React.useRef(null);
+  const touchStartRef = useRef(null);
 
   const loadSharedData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -109,9 +108,7 @@ function App() {
 
   const handleTouchStart = (e) => {
     const target = e.target;
-    if (
-      target.closest('.chart-wrap, .mist-suggest-bar, input, textarea, select')
-    ) {
+    if (target.closest('.chart-wrap, .mist-suggest-bar, input, textarea, select')) {
       touchStartRef.current = null;
       return;
     }
@@ -126,15 +123,20 @@ function App() {
     const dy = t.clientY - touchStartRef.current.y;
     touchStartRef.current = null;
 
-    // Only trigger when clearly swiping horizontally
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
 
-    const idx = TAB_ORDER.indexOf(activeTab);
-    if (dx < 0 && idx < TAB_ORDER.length - 1) {
-      setActiveTab(TAB_ORDER[idx + 1]);
-    } else if (dx > 0 && idx > 0) {
-      setActiveTab(TAB_ORDER[idx - 1]);
+    // Swipe right -> open drawer; Swipe left -> close drawer
+    if (dx > 0 && !drawerOpen) {
+      setDrawerOpen(true);
+    } else if (dx < 0 && drawerOpen) {
+      setDrawerOpen(false);
     }
+  };
+
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    setDrawerOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
@@ -143,39 +145,83 @@ function App() {
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      <header className="app-header">
-        <div className="app-header-inner">
-          <div className="brand">
-            <div className="brand-icon">H</div>
-            <div>
-              <h1 className="brand-title">Health Me</h1>
-              <div className="brand-subtitle">
-                เป้า {goals.target_weight_kg} kg • {goals.target_calories} kcal •{' '}
-                {goals.target_protein_g}g โปรตีน
-              </div>
-            </div>
+      {/* Slide-out Left Drawer (MIST style) */}
+      <div
+        className={`drawer-backdrop ${drawerOpen ? 'open' : ''}`}
+        onClick={() => setDrawerOpen(false)}
+      />
+      <aside className={`drawer-panel ${drawerOpen ? 'open' : ''}`} aria-label="เมนูนำทาง">
+        <div>
+          <div style={{ padding: '0 14px 14px', fontWeight: 700, fontSize: 19 }}>
+            Health Me
           </div>
+          <nav className="drawer-nav">
+            <button
+              type="button"
+              className={`drawer-item ${activeTab === 'daily' ? 'active' : ''}`}
+              onClick={() => selectTab('daily')}
+            >
+              <span>📝</span>
+              <span>บันทึกอาหาร</span>
+            </button>
+            <div className="drawer-divider" />
+            <button
+              type="button"
+              className={`drawer-item ${activeTab === 'workout' ? 'active' : ''}`}
+              onClick={() => selectTab('workout')}
+            >
+              <span>🏃</span>
+              <span>ออกกำลังกาย</span>
+            </button>
+            <button
+              type="button"
+              className={`drawer-item ${activeTab === 'report' ? 'active' : ''}`}
+              onClick={() => selectTab('report')}
+            >
+              <span>📊</span>
+              <span>สรุปผล & คำนวณแคล</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="drawer-footer">
           <span className={`sync-badge ${syncStatus === 'connected' ? '' : 'offline'}`}>
             {syncStatus === 'connected' ? '● Synced' : '○ Setup'}
           </span>
+          <div className="muted" style={{ fontSize: 12 }}>
+            เป้า {goals.target_weight_kg} kg • {goals.target_calories} kcal •{' '}
+            {goals.target_protein_g}g โปรตีน
+          </div>
         </div>
-      </header>
+      </aside>
 
       <main className="app-main">
         {!isSupabaseConfigured && (
           <div className="alert alert-warn">
-            <strong>ยังไม่ได้ตั้งค่า Environment Variables:</strong> สร้างไฟล์ <code>.env</code>{' '}
-            จาก <code>.env.example</code> แล้วใส่ <code>VITE_SUPABASE_URL</code> และ{' '}
-            <code>VITE_SUPABASE_ANON_KEY</code> (หรือตั้งค่าใน Vercel) เพื่อเริ่มซิงค์ข้อมูล
+            <strong>ยังไม่ได้ตั้งค่า Environment Variables:</strong> ใส่{' '}
+            <code>VITE_SUPABASE_URL</code> และ <code>VITE_SUPABASE_ANON_KEY</code>
           </div>
         )}
 
         {dbError && (
           <div className="alert alert-error">
             <strong>Supabase แจ้งเตือน:</strong> {dbError}
-            <div className="muted" style={{ marginTop: 4 }}>
-              ตรวจสอบว่าเปิดสิทธิ์ RLS Policy หรือปิด RLS ชั่วคราวสำหรับตารางใน Supabase แล้วหรือยัง
-            </div>
+          </div>
+        )}
+
+        {activeTab !== 'daily' && (
+          <div className="subpage-topbar">
+            <button
+              type="button"
+              className="mist-circle-btn"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="เปิดเมนู"
+            >
+              =
+            </button>
+            <h1 className="subpage-title">
+              {activeTab === 'workout' ? 'ออกกำลังกาย' : 'สรุปผล & คลังเมนู'}
+            </h1>
           </div>
         )}
 
@@ -184,6 +230,7 @@ function App() {
             goals={goals}
             myFoods={myFoods}
             onRefreshShared={loadSharedData}
+            onOpenMenu={() => setDrawerOpen(true)}
           />
         )}
 
@@ -197,35 +244,6 @@ function App() {
           />
         )}
       </main>
-
-      <nav className="bottom-nav" aria-label="เมนูหลัก">
-        <div className="bottom-nav-inner">
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === 'daily' ? 'active' : ''}`}
-            onClick={() => setActiveTab('daily')}
-          >
-            <span className="nav-icon">🍽️</span>
-            <span>บันทึกประจำวัน</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === 'workout' ? 'active' : ''}`}
-            onClick={() => setActiveTab('workout')}
-          >
-            <span className="nav-icon">🏃</span>
-            <span>ออกกำลังกาย</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-btn ${activeTab === 'report' ? 'active' : ''}`}
-            onClick={() => setActiveTab('report')}
-          >
-            <span className="nav-icon">📊</span>
-            <span>สรุปผล</span>
-          </button>
-        </div>
-      </nav>
     </div>
   );
 }

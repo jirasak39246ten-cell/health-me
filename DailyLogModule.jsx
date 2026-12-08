@@ -48,7 +48,7 @@ function CalRing({ pct, over }) {
   );
 }
 
-export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
+export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpenMenu }) {
   const today = getLocalDateString();
   const [logDate, setLogDate] = useState(today);
   const [meals, setMeals] = useState([]);
@@ -402,21 +402,17 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
 
       {/* MIST-Style Clean Notepad Surface */}
       <section className="mist-container">
-        <div className="mist-header">
-          <div>
-            <h2 className="notepad-day">
-              {logDate === today
-                ? 'วันนี้'
-                : logDate === yesterday
-                  ? 'เมื่อวาน'
-                  : getShortDayName(logDate)}
-            </h2>
-            <div className="notepad-cals-sub">
-              {totals.calories.toLocaleString()} cals • {formatThaiDate(logDate)}
-            </div>
-          </div>
+        <div className="mist-topbar">
+          <button
+            type="button"
+            className="mist-circle-btn"
+            onClick={onOpenMenu}
+            aria-label="เปิดเมนู"
+          >
+            =
+          </button>
 
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button
               type="button"
               className={`mist-icon-btn ${healthOpen ? 'active' : ''}`}
@@ -442,6 +438,21 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
             >
               {manualOpen ? '✕' : '+ กรอกเอง'}
             </button>
+          </div>
+        </div>
+
+        <div className="mist-header">
+          <div>
+            <h2 className="notepad-day">
+              {logDate === today
+                ? 'วันนี้'
+                : logDate === yesterday
+                  ? 'เมื่อวาน'
+                  : getShortDayName(logDate)}
+            </h2>
+            <div className="notepad-cals-sub">
+              {totals.calories.toLocaleString()} cals • {formatThaiDate(logDate)}
+            </div>
           </div>
         </div>
 
