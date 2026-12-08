@@ -7,22 +7,47 @@ import {
   formatThaiDate
 } from './supabaseClient.js';
 
-function calcIfDuration(startStr, endStr) {
-  if (!startStr || !endStr) return null;
-  const [sh, sm] = startStr.split(':').map(Number);
-  const [eh, em] = endStr.split(':').map(Number);
-  if (Number.isNaN(sh) || Number.isNaN(eh)) return null;
-  let diffMin = eh * 60 + em - (sh * 60 + sm);
-  if (diffMin <= 0) diffMin += 24 * 60;
-  const h = Math.floor(diffMin / 60);
-  const m = diffMin % 60;
-  return `${h} ชม.${m > 0 ? ` ${m} นาที` : ''}`;
-}
-
 function getThaiDayName(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
   return dt.toLocaleDateString('th-TH', { weekday: 'long' });
+}
+
+/**
+ * Compress a photo from camera/gallery to a small JPEG base64 (max 1024px)
+ * so it uploads fast on mobile and stays well under Vercel body limits.
+ */
+function compressImageToBase64(file, maxDim = 1024, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.split(',')[1] || '';
+      resolve({ base64, mimeType: 'image/jpeg' });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('อ่านรูปภาพไม่สำเร็จ'));
+    };
+    img.src = url;
+  });
 }
 
 function getShortThaiDay(dateStr) {
@@ -123,19 +148,8 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   const [expandedMealId, setExpandedMealId] = useState(null);
   const [editMealForm, setEditMealForm] = useState({});
   const editBaseRef = useRef(null);
+  const photoInputRef = useRef(null);
 
-  // Weight / IF drawer
-  const [healthOpen, setHealthOpen] = useState(false);
-  const [healthForm, setHealthForm] = useState({
-    weight_morning_kg: '',
-    weight_evening_kg: '',
-    fasting_start: '',
-    fasting_end: '',
-    water_liters: '2.0',
-    alcohol_free: true,
-    note: ''
-  });
-  const [savingHealth, setSavingHealth] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [missedYesterday, setMissedYesterday] = useState(false);
   const [dismissMissed, setDismissMissed] = useState(false);
@@ -194,41 +208,14 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     if (!isSupabaseConfigured || !supabase) return;
     setLoadingDay(true);
     try {
-      const [{ data: mealsData, error: mealsErr }, { data: logData, error: logErr }] =
-        await Promise.all([
-          supabase
-            .from('meals')
-            .select('*')
-            .eq('log_date', logDate)
-            .order('created_at', { ascending: true }),
-          supabase.from('health_logs').select('*').eq('log_date', logDate).maybeSingle()
-        ]);
+      const { data: mealsData, error: mealsErr } = await supabase
+        .from('meals')
+        .select('*')
+        .eq('log_date', logDate)
+        .order('created_at', { ascending: true });
 
       if (mealsErr) throw mealsErr;
-      if (logErr) throw logErr;
-
       setMeals(mealsData || []);
-      if (logData) {
-        setHealthForm({
-          weight_morning_kg: logData.weight_morning_kg ?? '',
-          weight_evening_kg: logData.weight_evening_kg ?? '',
-          fasting_start: logData.fasting_start ? logData.fasting_start.slice(0, 5) : '',
-          fasting_end: logData.fasting_end ? logData.fasting_end.slice(0, 5) : '',
-          water_liters: logData.water_liters ?? '2.0',
-          alcohol_free: logData.alcohol_free ?? true,
-          note: logData.note ?? ''
-        });
-      } else {
-        setHealthForm({
-          weight_morning_kg: '',
-          weight_evening_kg: '',
-          fasting_start: '',
-          fasting_end: '',
-          water_liters: '2.0',
-          alcohol_free: true,
-          note: ''
-        });
-      }
     } catch (err) {
       setParseError(`โหลดข้อมูลไม่สำเร็จ: ${err.message}`);
     } finally {
@@ -246,11 +233,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'meals', filter: `log_date=eq.${logDate}` },
-        () => fetchDayData()
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'health_logs', filter: `log_date=eq.${logDate}` },
         () => fetchDayData()
       )
       .subscribe();
@@ -561,38 +543,74 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     onRefreshShared?.();
   };
 
-  const handleSaveHealthLog = async (e) => {
-    e.preventDefault();
-    if (!supabase) return;
-    setSavingHealth(true);
-    try {
-      const payload = {
-        log_date: logDate,
-        weight_morning_kg:
-          healthForm.weight_morning_kg === '' ? null : Number(healthForm.weight_morning_kg),
-        weight_evening_kg:
-          healthForm.weight_evening_kg === '' ? null : Number(healthForm.weight_evening_kg),
-        fasting_start: healthForm.fasting_start || null,
-        fasting_end: healthForm.fasting_end || null,
-        water_liters: healthForm.water_liters === '' ? null : Number(healthForm.water_liters),
-        alcohol_free: Boolean(healthForm.alcohol_free),
-        note: healthForm.note || null
-      };
+  // Camera / Photo AI food & 7-11 label analyzer
+  const handlePhotoSelected = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || parsing) return;
+    if (!supabase) {
+      setParseError('ยังไม่ได้เชื่อมต่อ Supabase');
+      return;
+    }
 
-      const { error } = await supabase
-        .from('health_logs')
-        .upsert(payload, { onConflict: 'log_date' });
+    setParsing(true);
+    setParseError('');
+    showToast('กำลังวิเคราะห์รูปภาพ...');
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+    try {
+      const { base64, mimeType } = await compressImageToBase64(file, 1024, 0.8);
+      const res = await fetch('/api/parse-food', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: foodText.trim(),
+          imageBase64: base64,
+          mimeType,
+          myFoods
+        }),
+        signal: controller.signal
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'AI วิเคราะห์รูปไม่สำเร็จ');
+      if (!Array.isArray(data.items) || data.items.length === 0) {
+        throw new Error('ไม่พบอาหารในรูปภาพ ลองถ่ายให้ชัดขึ้นหรือพิมพ์ชื่อแทนครับ');
+      }
+
+      const rows = data.items.map((item) => ({
+        log_date: logDate,
+        meal_type: 'general',
+        raw_text: '[photo]',
+        food_name: (item.food_name || 'อาหารจากรูป').trim(),
+        calories: Math.round(Number(item.calories) || 0),
+        protein_g: Number(item.protein_g || 0),
+        carbs_g: Number(item.carbs_g || 0),
+        fat_g: Number(item.fat_g || 0),
+        is_edited: false
+      }));
+
+      const { error } = await supabase.from('meals').insert(rows);
       if (error) throw error;
-      setHealthOpen(false);
-      showToast('บันทึกน้ำหนัก & IF เรียบร้อย');
+
+      setFoodText('');
+      setManualOpen(false);
+      setParseError('');
+      showToast(`เพิ่ม ${rows.length} รายการจากรูปแล้ว`);
+      fetchDayData();
     } catch (err) {
-      setParseError(`บันทึกไม่สำเร็จ: ${err.message}`);
+      setParseError(
+        err.name === 'AbortError'
+          ? 'วิเคราะห์รูปช้าเกินไป ลองใหม่อีกครั้งครับ'
+          : err.message || 'วิเคราะห์รูปไม่สำเร็จ'
+      );
     } finally {
-      setSavingHealth(false);
+      clearTimeout(timeoutId);
+      setParsing(false);
     }
   };
 
-  const ifDuration = calcIfDuration(healthForm.fasting_start, healthForm.fasting_end);
   const showSuggestBar =
     myFoods.length > 0 && (inputFocused || foodText.trim().length > 0);
 
@@ -654,24 +672,27 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <button
               type="button"
-              className={`mist-icon-btn ${healthOpen ? 'active' : ''}`}
-              onClick={() => {
-                setHealthOpen((v) => !v);
-                setManualOpen(false);
-              }}
-            >
-              ⚖️ IF
-            </button>
-            <button
-              type="button"
               className={`mist-icon-btn ${manualOpen ? 'active' : ''}`}
-              onClick={() => {
-                setManualOpen((v) => !v);
-                setHealthOpen(false);
-              }}
+              onClick={() => setManualOpen((v) => !v)}
             >
               {manualOpen ? '✕' : '+ กรอกเอง'}
             </button>
+            <button
+              type="button"
+              className="mist-circle-btn"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={parsing}
+              aria-label="ถ่ายรูปอาหารหรือฉลาก 7-11"
+            >
+              📷
+            </button>
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePhotoSelected}
+              style={{ display: 'none' }}
+            />
           </div>
         </div>
 
@@ -726,121 +747,6 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
               เสร็จ
             </button>
           </div>
-        )}
-
-        {/* Optional Weight & IF Inline Drawer */}
-        {healthOpen && (
-          <form
-            onSubmit={handleSaveHealthLog}
-            style={{
-              background: 'var(--surface-soft)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius-md)',
-              padding: 12,
-              marginBottom: 14,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 15 }}>น้ำหนัก & IF</strong>
-              {ifDuration && <span className="pill green">IF {ifDuration}</span>}
-            </div>
-            <div className="grid-2">
-              <div>
-                <label className="field-label">น้ำหนักเช้า</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="input"
-                  placeholder="93.4"
-                  value={healthForm.weight_morning_kg}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, weight_morning_kg: e.target.value })
-                  }
-                />
-              </div>
-              <div>
-                <label className="field-label">น้ำหนักเย็น</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="input"
-                  placeholder="94.1"
-                  value={healthForm.weight_evening_kg}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, weight_evening_kg: e.target.value })
-                  }
-                />
-              </div>
-            </div>
-            <div className="grid-2">
-              <div>
-                <label className="field-label">เริ่มอด</label>
-                <input
-                  type="time"
-                  className="input"
-                  value={healthForm.fasting_start}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, fasting_start: e.target.value })
-                  }
-                />
-              </div>
-              <div>
-                <label className="field-label">มื้อแรก</label>
-                <input
-                  type="time"
-                  className="input"
-                  value={healthForm.fasting_end}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, fasting_end: e.target.value })
-                  }
-                />
-              </div>
-            </div>
-            <div>
-              <label className="field-label">น้ำดื่ม</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setHealthForm((f) => ({
-                      ...f,
-                      water_liters: Math.max(0, (Number(f.water_liters) || 0) - 0.5).toFixed(1)
-                    }))
-                  }
-                >
-                  -0.5
-                </button>
-                <input
-                  type="number"
-                  step="0.1"
-                  className="input"
-                  value={healthForm.water_liters}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, water_liters: e.target.value })
-                  }
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    setHealthForm((f) => ({
-                      ...f,
-                      water_liters: ((Number(f.water_liters) || 0) + 0.5).toFixed(1)
-                    }))
-                  }
-                >
-                  +0.5
-                </button>
-              </div>
-            </div>
-            <button type="submit" className="btn btn-primary btn-block" disabled={savingHealth}>
-              {savingHealth ? 'กำลังบันทึก...' : 'บันทึก'}
-            </button>
-          </form>
         )}
 
         {/* Optional Manual Entry Drawer */}

@@ -163,18 +163,30 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
     }
 
     if (!supabase) return;
-    const { error } = await supabase
-      .from('health_goals')
-      .update({
-        target_weight_kg: Number(targetWeight) || 92.5,
-        target_calories: analysis.recommendedCal,
-        target_protein_g: analysis.recommendedPro,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', goals.id || 1);
+    const todayStr = getLocalDateString();
+    const [{ error }, { error: logErr }] = await Promise.all([
+      supabase
+        .from('health_goals')
+        .update({
+          target_weight_kg: Number(targetWeight) || 92.5,
+          target_calories: analysis.recommendedCal,
+          target_protein_g: analysis.recommendedPro,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', goals.id || 1),
+      supabase
+        .from('health_logs')
+        .upsert(
+          {
+            log_date: todayStr,
+            weight_morning_kg: Number(bodyProfile.weight_kg)
+          },
+          { onConflict: 'log_date' }
+        )
+    ]);
 
-    if (error) {
-      setErrMsg(error.message);
+    if (error || logErr) {
+      setErrMsg((error || logErr).message);
       return;
     }
     setToastMsg('บันทึกเรียบร้อย');

@@ -1,4 +1,68 @@
+import fs from 'node:fs';
+
 const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+
+let cachedThaiDb = null;
+function loadThaiFoodDb() {
+  if (cachedThaiDb) return cachedThaiDb;
+  try {
+    const raw = fs.readFileSync(new URL('./thai-foods-db.json', import.meta.url), 'utf8');
+    cachedThaiDb = JSON.parse(raw);
+  } catch {
+    cachedThaiDb = [];
+  }
+  return cachedThaiDb;
+}
+
+/**
+ * Find top matching reference entries from the 950-item Thai food DB
+ * using Thai-friendly token & substring matching.
+ */
+function findRelevantThaiFoods(text, db, limit = 16) {
+  if (!text || !Array.isArray(db) || db.length === 0) return [];
+  const cleanText = String(text)
+    .toLowerCase()
+    .replace(/7-11/g, '')
+    .replace(/[0-9.,/+-]+/g, ' ')
+    .trim();
+  if (!cleanText) return [];
+
+  const tokens = cleanText.split(/\s+/).filter((t) => t.length >= 2);
+  const scored = [];
+
+  for (const item of db) {
+    const name = String(item.n || '').toLowerCase();
+    const baseName = name.replace(/\([^)]*\)/g, '').trim();
+    if (!baseName) continue;
+
+    let score = 0;
+    // Direct substring match either direction (handles Thai without spaces)
+    if (cleanText.includes(baseName)) {
+      score += baseName.length * 4;
+    } else if (baseName.includes(cleanText) && cleanText.length >= 2) {
+      score += cleanText.length * 3;
+    }
+
+    for (const tok of tokens) {
+      if (baseName.includes(tok)) {
+        score += tok.length * 2;
+      } else if (tok.length >= 4) {
+        // Check 3-char sliding chunks for compound Thai words (e.g. "ข้าวหมูกรอบ" -> "หมูกรอบ")
+        for (let i = 0; i <= tok.length - 3; i += 2) {
+          const chunk = tok.slice(i, i + 3);
+          if (baseName.includes(chunk)) score += 1.5;
+        }
+      }
+    }
+
+    if (score >= 4) {
+      scored.push({ item, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((s) => s.item);
+}
 
 function extractQty(name) {
   if (!name) return 1;
@@ -32,7 +96,6 @@ function fixMyFoodsScaling(items, myFoods) {
 
     const returnedCal = Number(item.calories || 0);
     const singleCal = Number(matched.calories);
-    // If returned calories is suspiciously close to 1-unit calories, scale by qty!
     if (Math.abs(returnedCal - singleCal) <= Math.max(15, singleCal * 0.12)) {
       return {
         ...item,
@@ -51,9 +114,12 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { text, myFoods = [] } = req.body || {};
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    return res.status(400).json({ error: 'กรุณาระบุรายการอาหาร' });
+  const { text = '', imageBase64 = '', mimeType = 'image/jpeg', myFoods = [] } = req.body || {};
+  const trimmedText = typeof text === 'string' ? text.trim() : '';
+  const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 50;
+
+  if (!trimmedText && !hasImage) {
+    return res.status(400).json({ error: 'กรุณาระบุรายการอาหารหรือส่งรูปภาพ' });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -71,21 +137,40 @@ export default async function handler(req, res) {
           .join('\n')}`
       : '';
 
+  const thaiDb = loadThaiFoodDb();
+  const matchedRefs = trimmedText ? findRelevantThaiFoods(trimmedText, thaiDb, 16) : [];
+  const thaiRefContext =
+    matchedRefs.length > 0
+      ? `ฐานข้อมูลโภชนาการไทยอ้างอิง (ใช้ประกอบการประเมินแบบ case by case, คอลัมน์: ชื่อ | Kcal | โปรตีน | คาร์บ | ไขมัน):\n${matchedRefs
+          .map((r) => `- ${r.n} [${r.cat}] | ${r.k} | ${r.p} | ${r.c} | ${r.f}`)
+          .join('\n')}`
+      : '';
+
+  const imageInstructions = hasImage
+    ? `
+คำสั่งสำหรับรูปภาพที่แนบมา:
+- ถ้ารูปเป็น "ฉลากข้อมูลโภชนาการ / หลังซอง 7-11": ให้อ่านชื่อสินค้าและตัวเลข พลังงานทั้งหมด (kcal), โปรตีน, คาร์โบไฮเดรต, ไขมัน ตามฉลากจริงอย่างแม่นยำ (ถ้ากินทั้งซองและฉลากระบุหลายหน่วยบริโภค ให้คูณให้เรียบร้อย)
+- ถ้ารูปเป็น "จานอาหาร / เครื่องดื่ม": ให้ระบุรายการอาหารทุกอย่างที่เห็นในรูป กะปริมาณตามความเป็นจริง และคำนวณแคลอรีและสารอาหารให้แม่นยำ
+`
+    : '';
+
   const prompt = `
 คุณคือนักโภชนาการผู้เชี่ยวชาญอาหารไทย อาหารตามสั่ง และสินค้าใน 7-11 (อ้างอิงฉลากโภชนาการไทยและกรมอนามัย)
-หน้าที่: แยกข้อความที่ผู้ใช้พิมพ์แบบย่อออกเป็นรายการอาหารย่อยแต่ละรายการ พร้อมประเมินแคลอรีและสารอาหารให้แม่นยำที่สุด
+หน้าที่: วิเคราะห์รายการอาหาร${hasImage ? 'จากรูปภาพและข้อความ' : 'จากข้อความ'} ออกเป็นรายการอาหารย่อยแต่ละรายการ พร้อมประเมินแคลอรีและสารอาหารให้ใกล้เคียงความเป็นจริงที่สุด
 
 กฎสำคัญ:
 1. ${myFoodsContext}
-2. ถ้าอาหารตรงกับคลังอาหารประจำตัวผู้ใช้ ให้ใช้ค่าต่อ 1 หน่วยจากคลังนั้นแล้วคูณตามจำนวนจริงเป๊ะๆ (เช่น กล้วยหอม 2 -> กล้วยหอม 2 ลูก = 210 kcal)
-3. การตีความตัวเลขแบบย่อที่ผู้ใช้ไม่ได้พิมพ์หน่วย:
-   - อาหารที่เป็นลูก/ชิ้น/ฟอง/ไม้ เช่น กล้วยหอม 2 = 2 ลูก, ขนมจีบไก่ 2 = 2 ลูก (ไม่ใช่ 2 กล่อง! ขนมจีบ 1 ลูกประมาณ 35-40 kcal), ไข่ต้ม 2 = 2 ฟอง, ลูกชิ้น 5 = 5 ลูก, หมูปิ้ง 3 = 3 ไม้
+2. ${thaiRefContext}
+3. ถ้าอาหารตรงกับคลังอาหารประจำตัวผู้ใช้ ให้ใช้ค่าต่อ 1 หน่วยจากคลังนั้นแล้วคูณตามจำนวนจริงเป๊ะๆ (เช่น กล้วยหอม 2 -> กล้วยหอม 2 ลูก = 210 kcal)
+4. การตีความตัวเลขแบบย่อที่ผู้ใช้ไม่ได้พิมพ์หน่วย:
+   - อาหารที่เป็นลูก/ชิ้น/ฟอง/ไม้ เช่น กล้วยหอม 2 = 2 ลูก, ขนมจีบไก่ 2 = 2 ลูก (ไม่ใช่ 2 กล่อง!), ไข่ต้ม 2 = 2 ฟอง, ลูกชิ้น 5 = 5 ลูก, หมูปิ้ง 3 = 3 ไม้
    - เนื้อสัตว์/ข้าว/ผัก ที่มีตัวเลขตั้งแต่ 30 ขึ้นไป เช่น อกไก่ 150 = 150 กรัม, ข้าวสวย 200 = 200 กรัม
    - ถ้าพิมพ์หลายอย่างติดกันในบรรทัดเดียว เช่น "กล้วยหอม 2 ขนมจีบไก่ 2" ต้องแยกออกมาเป็น 2 รายการใน items
-   - ใส่หน่วยให้ชัดเจนใน food_name เสมอ (เช่น "กล้วยหอม 2 ลูก", "ขนมจีบไก่ 2 ลูก")
-4. อาหารตามสั่งแบบผัด/ทอด บวกน้ำมันผัดตามจริง (~100-150 kcal) ยกเว้นระบุว่าคลีน/ไร้น้ำมัน/ต้ม/นึ่ง/ย่าง
-5. ตรวจสอบความสอดคล้องของตัวเลข: calories ต้องใกล้เคียง (protein_g * 4) + (carbs_g * 4) + (fat_g * 9)
-6. ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
+   - ใส่หน่วยให้ชัดเจนใน food_name เสมอ
+5. อาหารตามสั่งแบบผัด/ทอด บวกน้ำมันผัดตามจริง (~100-150 kcal) ยกเว้นระบุว่าคลีน/ไร้น้ำมัน/ต้ม/นึ่ง/ย่าง
+6. ตรวจสอบความสอดคล้องของตัวเลข: calories ต้องใกล้เคียง (protein_g * 4) + (carbs_g * 4) + (fat_g * 9)
+${imageInstructions}
+7. ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
 {
   "items": [
     {
@@ -98,8 +183,18 @@ export default async function handler(req, res) {
   ]
 }
 
-ข้อความจากผู้ใช้: "${text.trim()}"
+${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedText}"` : 'วิเคราะห์จากรูปภาพที่แนบมา'}
 `;
+
+  const requestParts = [{ text: prompt }];
+  if (hasImage) {
+    requestParts.push({
+      inline_data: {
+        mime_type: mimeType || 'image/jpeg',
+        data: imageBase64
+      }
+    });
+  }
 
   let lastError = null;
 
@@ -122,7 +217,7 @@ export default async function handler(req, res) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
+              contents: [{ parts: requestParts }],
               generationConfig
             })
           }
@@ -131,7 +226,6 @@ export default async function handler(req, res) {
         const data = await response.json();
         if (!response.ok) {
           lastError = data?.error?.message || `Gemini API error (${model})`;
-          // If thinkingConfig field isn't supported, try next thinkingVariant; if model unavailable, try next model
           if (response.status === 400 && thinkingConfig) {
             continue;
           }
@@ -142,7 +236,6 @@ export default async function handler(req, res) {
         }
 
         const parts = data?.candidates?.[0]?.content?.parts || [];
-        // Ignore thought parts (p.thought === true) and read the JSON text part
         const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
         const rawJson = textPart?.text;
         if (!rawJson) {
@@ -153,7 +246,11 @@ export default async function handler(req, res) {
         const parsed = JSON.parse(rawJson);
         const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
         const items = fixMyFoodsScaling(rawItems, myFoods);
-        return res.status(200).json({ items, model, thinking: Boolean(thinkingConfig) });
+        return res.status(200).json({
+          items,
+          model,
+          refMatches: matchedRefs.length
+        });
       } catch (err) {
         lastError = err.message;
       }
