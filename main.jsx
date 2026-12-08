@@ -17,6 +17,10 @@ class ErrorBoundary extends Component {
     return { hasError: true, error };
   }
 
+  componentDidCatch(error, info) {
+    console.error('[HealthMe ErrorBoundary]', error, info?.componentStack);
+  }
+
   render() {
     if (this.state.hasError) {
       return (
@@ -63,6 +67,15 @@ function App() {
   const [refreshing, setRefreshing] = useState(false);
   const touchStartRef = useRef(null);
   const pullEligibleRef = useRef(false);
+  const pullDistRef = useRef(0);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && drawerOpen) setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
 
   const loadSharedData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -142,29 +155,41 @@ function App() {
     const dx = t.clientX - touchStartRef.current.x;
     const dy = t.clientY - touchStartRef.current.y;
     if (dy > 12 && dy > Math.abs(dx) * 1.4) {
-      setPullDist(Math.min(110, Math.round(dy * 0.6)));
+      const dist = Math.min(110, Math.round(dy * 0.6));
+      pullDistRef.current = dist;
+      setPullDist(dist);
     } else if (dy <= 0) {
+      pullDistRef.current = 0;
       setPullDist(0);
     }
   };
 
+  const resetTouch = () => {
+    pullDistRef.current = 0;
+    setPullDist(0);
+    pullEligibleRef.current = false;
+    touchStartRef.current = null;
+  };
+
   const handleTouchEnd = (e) => {
-    if (pullEligibleRef.current && pullDist >= 62) {
+    const activeEl = document.activeElement;
+    const isTyping =
+      activeEl && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
+
+    if (pullEligibleRef.current && pullDistRef.current >= 62 && !isTyping) {
       setRefreshing(true);
-      setPullDist(0);
-      pullEligibleRef.current = false;
-      touchStartRef.current = null;
+      resetTouch();
       window.location.reload();
       return;
     }
-    setPullDist(0);
-    pullEligibleRef.current = false;
 
-    if (!touchStartRef.current) return;
+    const start = touchStartRef.current;
+    resetTouch();
+    if (!start) return;
+
     const t = e.changedTouches[0];
-    const dx = t.clientX - touchStartRef.current.x;
-    const dy = t.clientY - touchStartRef.current.y;
-    touchStartRef.current = null;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
 
     if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
 
@@ -187,6 +212,7 @@ function App() {
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={resetTouch}
     >
       {(pullDist > 15 || refreshing) && (
         <div className="ptr-indicator">
@@ -201,7 +227,11 @@ function App() {
         className={`drawer-backdrop ${drawerOpen ? 'open' : ''}`}
         onClick={() => setDrawerOpen(false)}
       />
-      <aside className={`drawer-panel ${drawerOpen ? 'open' : ''}`} aria-label="เมนู">
+      <aside
+        className={`drawer-panel ${drawerOpen ? 'open' : ''}`}
+        aria-label="เมนู"
+        aria-hidden={!drawerOpen}
+      >
         <div>
           <div style={{ padding: '0 14px 14px', fontWeight: 700, fontSize: 19 }}>
             Health Me

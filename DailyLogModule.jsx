@@ -111,7 +111,7 @@ function CalRing({ pct, over }) {
   );
 }
 
-export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpenMenu }) {
+export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, onOpenMenu }) {
   const today = getLocalDateString();
   const [logDate, setLogDate] = useState(today);
   const [meals, setMeals] = useState([]);
@@ -131,8 +131,11 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   const [foodText, setFoodText] = useState('');
   const [inputFocused, setInputFocused] = useState(false);
   const [parsing, setParsing] = useState(false);
+  const [savingMeal, setSavingMeal] = useState(false);
   const [parseError, setParseError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const inputRef = useRef(null);
+  const fetchSeqRef = useRef(0);
 
   // Manual entry drawer
   const [manualOpen, setManualOpen] = useState(false);
@@ -206,7 +209,9 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
 
   const fetchDayData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
+    const seq = ++fetchSeqRef.current;
     setLoadingDay(true);
+    setLoadError('');
     try {
       const { data: mealsData, error: mealsErr } = await supabase
         .from('meals')
@@ -215,11 +220,16 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
         .order('created_at', { ascending: true });
 
       if (mealsErr) throw mealsErr;
+      // Ignore stale responses if the user switched dates while this request was in flight
+      if (seq !== fetchSeqRef.current) return;
       setMeals(mealsData || []);
-    } catch (err) {
-      setParseError(`โหลดข้อมูลไม่สำเร็จ: ${err.message}`);
+    } catch {
+      if (seq !== fetchSeqRef.current) return;
+      setLoadError('โหลดข้อมูลมื้ออาหารไม่สำเร็จ ลองดึงหน้าจอลงเพื่อรีเฟรช');
     } finally {
-      setLoadingDay(false);
+      if (seq === fetchSeqRef.current) {
+        setLoadingDay(false);
+      }
     }
   }, [logDate]);
 
@@ -254,6 +264,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     );
   }, [meals]);
 
+  const safeMyFoods = Array.isArray(myFoods) ? myFoods : [];
   const filteredSuggestions = useMemo(() => {
     const q = foodText
       .replace(/7-11/g, '__SEVEN__')
@@ -261,9 +272,11 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       .replace(/__SEVEN__/g, '7-11')
       .trim()
       .toLowerCase();
-    if (!q) return myFoods;
-    return myFoods.filter((f) => f.food_name.toLowerCase().includes(q));
-  }, [foodText, myFoods]);
+    if (!q) return safeMyFoods;
+    return safeMyFoods.filter((f) =>
+      String(f?.food_name ?? '').toLowerCase().includes(q)
+    );
+  }, [foodText, safeMyFoods]);
 
   const typedQty = useMemo(() => {
     const q = extractFoodQty(foodText);
@@ -378,57 +391,65 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
 
   const handleManualAdd = async (e) => {
     e.preventDefault();
-    if (!supabase || !manualForm.food_name.trim()) return;
-    const { error } = await supabase.from('meals').insert({
-      log_date: logDate,
-      meal_type: 'general',
-      raw_text: manualForm.food_name.trim(),
-      food_name: manualForm.food_name.trim(),
-      calories: Math.round(Number(manualForm.calories) || 0),
-      protein_g: Number(manualForm.protein_g) || 0,
-      carbs_g: Number(manualForm.carbs_g) || 0,
-      fat_g: Number(manualForm.fat_g) || 0,
-      is_edited: true
-    });
-    if (error) {
-      setParseError(`เพิ่มรายการไม่สำเร็จ: ${error.message}`);
-      return;
+    if (!supabase || !manualForm.food_name.trim() || savingMeal) return;
+    setSavingMeal(true);
+    try {
+      const { error } = await supabase.from('meals').insert({
+        log_date: logDate,
+        meal_type: 'general',
+        raw_text: manualForm.food_name.trim(),
+        food_name: manualForm.food_name.trim(),
+        calories: Math.round(Number(manualForm.calories) || 0),
+        protein_g: Number(manualForm.protein_g) || 0,
+        carbs_g: Number(manualForm.carbs_g) || 0,
+        fat_g: Number(manualForm.fat_g) || 0,
+        is_edited: true
+      });
+      if (error) throw error;
+      setManualForm({ food_name: '', calories: '', protein_g: '', carbs_g: '', fat_g: '' });
+      setManualOpen(false);
+      setFoodText('');
+      setParseError('');
+      fetchDayData();
+    } catch {
+      setParseError('เพิ่มรายการไม่สำเร็จ ลองใหม่อีกครั้ง');
+    } finally {
+      setSavingMeal(false);
     }
-    setManualForm({ food_name: '', calories: '', protein_g: '', carbs_g: '', fat_g: '' });
-    setManualOpen(false);
-    setFoodText('');
-    setParseError('');
-    fetchDayData();
   };
 
   const handleQuickAdd = async (food) => {
-    if (!supabase) return;
-    const mult = typedQty || 1;
-    const baseQty = extractFoodQty(food.food_name);
-    const ratio = mult / (baseQty || 1);
-    const finalName =
-      mult !== 1 ? replaceFoodQty(food.food_name, mult) : food.food_name;
+    if (!supabase || savingMeal || !food?.food_name) return;
+    setSavingMeal(true);
+    try {
+      const mult = typedQty || 1;
+      const baseQty = extractFoodQty(food.food_name);
+      const ratio = mult / (baseQty || 1);
+      const finalName =
+        mult !== 1 ? replaceFoodQty(food.food_name, mult) : food.food_name;
 
-    const { error } = await supabase.from('meals').insert({
-      log_date: logDate,
-      meal_type: 'general',
-      raw_text: finalName,
-      food_name: finalName,
-      calories: Math.round(Number(food.calories || 0) * ratio),
-      protein_g: Number((Number(food.protein_g || 0) * ratio).toFixed(1)),
-      carbs_g: Number((Number(food.carbs_g || 0) * ratio).toFixed(1)),
-      fat_g: Number((Number(food.fat_g || 0) * ratio).toFixed(1)),
-      is_edited: false
-    });
-    if (error) {
-      setParseError(`เพิ่มไม่สำเร็จ: ${error.message}`);
-      return;
+      const { error } = await supabase.from('meals').insert({
+        log_date: logDate,
+        meal_type: 'general',
+        raw_text: finalName,
+        food_name: finalName,
+        calories: Math.round(Number(food.calories || 0) * ratio),
+        protein_g: Number((Number(food.protein_g || 0) * ratio).toFixed(1)),
+        carbs_g: Number((Number(food.carbs_g || 0) * ratio).toFixed(1)),
+        fat_g: Number((Number(food.fat_g || 0) * ratio).toFixed(1)),
+        is_edited: false
+      });
+      if (error) throw error;
+      setFoodText('');
+      setManualOpen(false);
+      setParseError('');
+      showToast(`+ ${finalName}`);
+      fetchDayData();
+    } catch {
+      setParseError('เพิ่มเมนูประจำไม่สำเร็จ ลองใหม่อีกครั้ง');
+    } finally {
+      setSavingMeal(false);
     }
-    setFoodText('');
-    setManualOpen(false);
-    setParseError('');
-    showToast(`+ ${finalName}`);
-    fetchDayData();
   };
 
   const toggleExpandMeal = (meal) => {
@@ -512,11 +533,17 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   };
 
   const handleDeleteMeal = async (mealId) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('meals').delete().eq('id', mealId);
-    if (!error) {
-      setExpandedMealId(null);
-      fetchDayData();
+    if (!supabase || savingMeal) return;
+    if (!window.confirm('ลบรายการอาหารนี้ใช่ไหม?')) return;
+    setSavingMeal(true);
+    try {
+      const { error } = await supabase.from('meals').delete().eq('id', mealId);
+      if (!error) {
+        setExpandedMealId(null);
+        fetchDayData();
+      }
+    } finally {
+      setSavingMeal(false);
     }
   };
 
@@ -808,6 +835,12 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
               + เพิ่มรายการนี้
             </button>
           </form>
+        )}
+
+        {loadError && (
+          <div className="alert alert-error" style={{ marginBottom: 8 }}>
+            {loadError}
+          </div>
         )}
 
         {/* Food Lines */}

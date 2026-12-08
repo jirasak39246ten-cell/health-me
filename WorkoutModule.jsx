@@ -6,7 +6,22 @@ import {
   formatThaiDate
 } from './supabaseClient.js';
 
-const HR_ALERT_LIMIT = 150;
+const MAX_TCX_BYTES = 15 * 1024 * 1024; // 15 MB
+
+function getAgeBasedHrLimit() {
+  try {
+    const saved = localStorage.getItem('healthme_body_profile');
+    if (saved) {
+      const age = Number(JSON.parse(saved)?.age);
+      if (age >= 15 && age <= 90) {
+        return Math.round((220 - age) * 0.8);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return 150;
+}
 
 /**
  * Find all elements matching XML localName (ignores namespace prefixes like ns3:AvgRunCadence).
@@ -145,8 +160,10 @@ function formatPace(durationSec, distanceM) {
 }
 
 export default function WorkoutModule() {
+  const hrAlertLimit = useMemo(() => getAgeBasedHrLimit(), []);
   const [workouts, setWorkouts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [savingWorkout, setSavingWorkout] = useState(false);
   const [parsedPreview, setParsedPreview] = useState(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualForm, setManualForm] = useState({
@@ -206,8 +223,13 @@ export default function WorkoutModule() {
 
   const handleTcxFile = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setErrorMsg('');
+    if (file.size > MAX_TCX_BYTES) {
+      setErrorMsg('ไฟล์ใหญ่เกินไป (สูงสุด 15 MB)');
+      return;
+    }
     try {
       const text = await file.text();
       const parsed = parseTcxXml(text);
@@ -215,68 +237,93 @@ export default function WorkoutModule() {
     } catch (err) {
       setErrorMsg(err.message || 'อ่านไฟล์ .tcx ไม่สำเร็จ');
     }
-    e.target.value = '';
   };
 
   const handleSaveParsedWorkout = async () => {
-    if (!supabase || !parsedPreview) return;
-    const { error } = await supabase.from('workouts').insert(parsedPreview);
-    if (error) {
-      setErrorMsg(`บันทึกไม่สำเร็จ: ${error.message}`);
-      return;
+    if (!supabase || !parsedPreview || savingWorkout) return;
+    setSavingWorkout(true);
+    try {
+      // Whitelist allowed columns to prevent mass-assignment
+      const payload = {
+        workout_date: parsedPreview.workout_date,
+        activity_type: parsedPreview.activity_type || 'Running',
+        duration_sec: parsedPreview.duration_sec ?? null,
+        distance_m: parsedPreview.distance_m ?? null,
+        avg_hr: parsedPreview.avg_hr ?? null,
+        max_hr: parsedPreview.max_hr ?? null,
+        avg_cadence: parsedPreview.avg_cadence ?? null,
+        calories_burned: parsedPreview.calories_burned ?? null,
+        note: parsedPreview.note || null
+      };
+      const { error } = await supabase.from('workouts').insert(payload);
+      if (error) throw error;
+      setParsedPreview(null);
+      showToast('บันทึกแล้ว');
+      fetchWorkouts();
+    } catch {
+      setErrorMsg('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง');
+    } finally {
+      setSavingWorkout(false);
     }
-    setParsedPreview(null);
-    showToast('บันทึกแล้ว');
-    fetchWorkouts();
   };
 
   const handleManualSave = async (e) => {
     e.preventDefault();
-    if (!supabase) return;
-    const payload = {
-      workout_date: manualForm.workout_date,
-      activity_type: manualForm.activity_type,
-      duration_sec: Math.round((Number(manualForm.duration_min) || 0) * 60),
-      distance_m: Number(((Number(manualForm.distance_km) || 0) * 1000).toFixed(2)),
-      avg_hr: manualForm.avg_hr ? Number(manualForm.avg_hr) : null,
-      max_hr: manualForm.max_hr ? Number(manualForm.max_hr) : null,
-      avg_cadence: null,
-      calories_burned: manualForm.calories_burned ? Number(manualForm.calories_burned) : null,
-      note: manualForm.note || null
-    };
-    const { error } = await supabase.from('workouts').insert(payload);
-    if (error) {
-      setErrorMsg(`บันทึกไม่สำเร็จ: ${error.message}`);
-      return;
+    if (!supabase || savingWorkout) return;
+    setSavingWorkout(true);
+    try {
+      const payload = {
+        workout_date: manualForm.workout_date,
+        activity_type: manualForm.activity_type,
+        duration_sec: Math.round((Number(manualForm.duration_min) || 0) * 60),
+        distance_m: Number(((Number(manualForm.distance_km) || 0) * 1000).toFixed(2)),
+        avg_hr: manualForm.avg_hr ? Number(manualForm.avg_hr) : null,
+        max_hr: manualForm.max_hr ? Number(manualForm.max_hr) : null,
+        avg_cadence: null,
+        calories_burned: manualForm.calories_burned ? Number(manualForm.calories_burned) : null,
+        note: manualForm.note || null
+      };
+      const { error } = await supabase.from('workouts').insert(payload);
+      if (error) throw error;
+      setManualOpen(false);
+      setManualForm({
+        workout_date: getLocalDateString(),
+        activity_type: 'Running',
+        duration_min: '',
+        distance_km: '',
+        avg_hr: '',
+        max_hr: '',
+        calories_burned: '',
+        note: ''
+      });
+      showToast('บันทึกแล้ว');
+      fetchWorkouts();
+    } catch {
+      setErrorMsg('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง');
+    } finally {
+      setSavingWorkout(false);
     }
-    setManualOpen(false);
-    setManualForm({
-      workout_date: getLocalDateString(),
-      activity_type: 'Running',
-      duration_min: '',
-      distance_km: '',
-      avg_hr: '',
-      max_hr: '',
-      calories_burned: '',
-      note: ''
-    });
-    showToast('บันทึกแล้ว');
-    fetchWorkouts();
   };
 
   const handleDeleteWorkout = async (id) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('workouts').delete().eq('id', id);
-    if (!error) {
-      showToast('ลบรายการแล้ว');
-      fetchWorkouts();
+    if (!supabase || savingWorkout) return;
+    if (!window.confirm('ลบรายการออกกำลังกายนี้ใช่ไหม?')) return;
+    setSavingWorkout(true);
+    try {
+      const { error } = await supabase.from('workouts').delete().eq('id', id);
+      if (!error) {
+        showToast('ลบรายการแล้ว');
+        fetchWorkouts();
+      }
+    } finally {
+      setSavingWorkout(false);
     }
   };
 
   const isPreviewHrHigh =
     parsedPreview &&
-    ((parsedPreview.avg_hr && parsedPreview.avg_hr > HR_ALERT_LIMIT) ||
-      (parsedPreview.max_hr && parsedPreview.max_hr > HR_ALERT_LIMIT));
+    ((parsedPreview.avg_hr && parsedPreview.avg_hr > hrAlertLimit) ||
+      (parsedPreview.max_hr && parsedPreview.max_hr > hrAlertLimit));
 
   const monthlyStats = useMemo(() => {
     const now = new Date();
@@ -450,7 +497,7 @@ export default function WorkoutModule() {
 
             {isPreviewHrHigh && (
               <div className="alert alert-warn" style={{ marginBottom: 10 }}>
-                ⚠️ ชีพจรเกิน {HR_ALERT_LIMIT} bpm (Avg {parsedPreview.avg_hr || '-'} / Max{' '}
+                ⚠️ ชีพจรเกิน {hrAlertLimit} bpm (Avg {parsedPreview.avg_hr || '-'} / Max{' '}
                 {parsedPreview.max_hr || '-'}) — แนะนำคุมโซนเป็นเดินเร็วสลับวิ่งเหยาะ Zone 2-3
               </div>
             )}
@@ -603,8 +650,8 @@ export default function WorkoutModule() {
           <div className="meal-list">
             {workouts.map((w) => {
               const hrHigh =
-                (w.avg_hr && w.avg_hr > HR_ALERT_LIMIT) ||
-                (w.max_hr && w.max_hr > HR_ALERT_LIMIT);
+                (w.avg_hr && w.avg_hr > hrAlertLimit) ||
+                (w.max_hr && w.max_hr > hrAlertLimit);
               return (
                 <div key={w.id} className="meal-item">
                   <div className="meal-top">
@@ -625,7 +672,7 @@ export default function WorkoutModule() {
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
                       {hrHigh ? (
-                        <span className="pill amber">HR &gt; 150</span>
+                        <span className="pill amber">HR &gt; {hrAlertLimit}</span>
                       ) : (
                         <span className="pill green">Zone 2-3</span>
                       )}

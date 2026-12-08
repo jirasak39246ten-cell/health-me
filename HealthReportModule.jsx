@@ -417,11 +417,24 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
 
   const handleUploadPdf = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !supabase) return;
     setUploadingPdf(true);
     setPdfError('');
     try {
-      const safeName = `${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      if (file.size > 10 * 1024 * 1024) {
+        throw new Error('ไฟล์ PDF ใหญ่เกิน 10 MB');
+      }
+      // Verify PDF magic bytes (%PDF-)
+      const headBuf = await file.slice(0, 5).arrayBuffer();
+      const headStr = new TextDecoder().decode(headBuf);
+      if (headStr !== '%PDF-') {
+        throw new Error('ไฟล์ที่เลือกไม่ใช่ไฟล์ PDF ที่ถูกต้อง');
+      }
+
+      const extSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '').replace(/^\.+/, '');
+      const baseName = extSafe && extSafe.length > 4 ? extSafe : 'health-report.pdf';
+      const safeName = `${Date.now()}_${baseName}`;
       const { error } = await supabase.storage
         .from(STORAGE_BUCKET)
         .upload(safeName, file, { contentType: 'application/pdf' });
@@ -432,7 +445,6 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
       setPdfError(err.message);
     } finally {
       setUploadingPdf(false);
-      e.target.value = '';
     }
   };
 
@@ -446,15 +458,18 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
 
   const handleDeletePdf = async (fileName) => {
     if (!supabase) return;
-    const { error } = await supabase.storage.from(STORAGE_BUCKET).remove([fileName]);
-    if (!error) {
-      showToast('ลบไฟล์ PDF แล้ว');
-      fetchPdfs();
+    if (!window.confirm('ลบไฟล์ผลตรวจนี้ใช่ไหม?')) return;
+    const { data, error } = await supabase.storage.from(STORAGE_BUCKET).remove([fileName]);
+    if (error || !data || data.length === 0) {
+      setPdfError('ลบไฟล์ไม่สำเร็จ ตรวจสอบสิทธิ์ Storage Bucket');
+      return;
     }
+    showToast('ลบไฟล์ PDF แล้ว');
+    fetchPdfs();
   };
 
-  const filteredFoods = myFoods.filter((f) =>
-    f.food_name.toLowerCase().includes(foodSearch.trim().toLowerCase())
+  const filteredFoods = (Array.isArray(myFoods) ? myFoods : []).filter((f) =>
+    String(f?.food_name ?? '').toLowerCase().includes(foodSearch.trim().toLowerCase())
   );
 
   return (

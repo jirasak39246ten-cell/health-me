@@ -25,11 +25,15 @@ export function getLocalDateString(date = new Date()) {
 }
 
 /**
- * Shift a YYYY-MM-DD string by `deltaDays`.
+ * Shift a YYYY-MM-DD string by `deltaDays` (guards against invalid strings).
  */
 export function shiftDateString(dateStr, deltaDays) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return getLocalDateString();
+  }
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1, d + deltaDays);
+  if (Number.isNaN(dt.getTime())) return getLocalDateString();
   return getLocalDateString(dt);
 }
 

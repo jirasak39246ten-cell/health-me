@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 
-const MODEL_CANDIDATES = [
-  'gemini-3.5-flash-lite',
-  'gemini-2.5-flash-lite',
-  'gemini-3-flash-preview'
-];
+const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_TEXT_LENGTH = 500;
+const MAX_IMAGE_BASE64_LENGTH = 2_200_000; // ~1.6 MB binary
 
 let cachedThaiDb = null;
 function loadThaiFoodDb() {
@@ -18,10 +17,6 @@ function loadThaiFoodDb() {
   return cachedThaiDb;
 }
 
-/**
- * Find top matching reference entries from the 950-item Thai food DB
- * using Thai-friendly token & substring matching.
- */
 function findRelevantThaiFoods(text, db, limit = 16) {
   if (!text || !Array.isArray(db) || db.length === 0) return [];
   const cleanText = String(text)
@@ -40,7 +35,6 @@ function findRelevantThaiFoods(text, db, limit = 16) {
     if (!baseName) continue;
 
     let score = 0;
-    // Direct substring match either direction (handles Thai without spaces)
     if (cleanText.includes(baseName)) {
       score += baseName.length * 4;
     } else if (baseName.includes(cleanText) && cleanText.length >= 2) {
@@ -51,7 +45,6 @@ function findRelevantThaiFoods(text, db, limit = 16) {
       if (baseName.includes(tok)) {
         score += tok.length * 2;
       } else if (tok.length >= 4) {
-        // Check 3-char sliding chunks for compound Thai words (e.g. "ข้าวหมูกรอบ" -> "หมูกรอบ")
         for (let i = 0; i <= tok.length - 3; i += 2) {
           const chunk = tok.slice(i, i + 3);
           if (baseName.includes(chunk)) score += 1.5;
@@ -80,37 +73,61 @@ function extractQty(name) {
   return 1;
 }
 
-/**
- * Safety guard: if AI matched a my_foods item with qty > 1 (e.g. "กล้วยหอม 2 ลูก")
- * but accidentally returned the 1-unit calories (e.g. 105 instead of 210), multiply it.
- */
-function fixMyFoodsScaling(items, myFoods) {
-  if (!Array.isArray(items) || !Array.isArray(myFoods) || myFoods.length === 0) {
-    return items;
+function clampNum(val, min, max, decimals = 0) {
+  const n = Number(String(val ?? '').replace(/,/g, ''));
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(max, Math.max(min, n));
+  return decimals > 0 ? Number(clamped.toFixed(decimals)) : Math.round(clamped);
+}
+
+function sanitizeAndScaleItems(rawItems, myFoods) {
+  if (!Array.isArray(rawItems)) return [];
+  const validMyFoods = Array.isArray(myFoods) ? myFoods : [];
+
+  return rawItems
+    .filter((item) => item && typeof item === 'object' && String(item.food_name || '').trim())
+    .slice(0, 25)
+    .map((item) => {
+      const name = String(item.food_name).trim().slice(0, 120);
+      let calories = clampNum(item.calories, 0, 5000, 0);
+      let protein_g = clampNum(item.protein_g, 0, 300, 1);
+      let carbs_g = clampNum(item.carbs_g, 0, 600, 1);
+      let fat_g = clampNum(item.fat_g, 0, 300, 1);
+
+      // Guard: if AI matched a my_foods item with qty > 1 but returned 1-unit calories
+      const qty = extractQty(name);
+      if (qty > 1 && validMyFoods.length > 0) {
+        const matched = validMyFoods.find((f) => {
+          const fn = String(f?.food_name || '').trim().toLowerCase();
+          return fn && name.toLowerCase().includes(fn);
+        });
+        if (matched && Number(matched.calories) > 0) {
+          const singleCal = Number(matched.calories);
+          if (Math.abs(calories - singleCal) <= Math.max(15, singleCal * 0.12)) {
+            calories = clampNum(singleCal * qty, 0, 5000, 0);
+            protein_g = clampNum(Number(matched.protein_g || 0) * qty, 0, 300, 1);
+            carbs_g = clampNum(Number(matched.carbs_g || 0) * qty, 0, 600, 1);
+            fat_g = clampNum(Number(matched.fat_g || 0) * qty, 0, 300, 1);
+          }
+        }
+      }
+
+      return { food_name: name, calories, protein_g, carbs_g, fat_g };
+    });
+}
+
+function safeParseAiJson(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return null;
   }
-  return items.map((item) => {
-    const name = String(item.food_name || '').trim();
-    const qty = extractQty(name);
-    if (!qty || qty === 1) return item;
-
-    const matched = myFoods.find((f) =>
-      name.toLowerCase().includes(String(f.food_name || '').trim().toLowerCase())
-    );
-    if (!matched || !matched.calories) return item;
-
-    const returnedCal = Number(item.calories || 0);
-    const singleCal = Number(matched.calories);
-    if (Math.abs(returnedCal - singleCal) <= Math.max(15, singleCal * 0.12)) {
-      return {
-        ...item,
-        calories: Math.round(singleCal * qty),
-        protein_g: Number((Number(matched.protein_g || 0) * qty).toFixed(1)),
-        carbs_g: Number((Number(matched.carbs_g || 0) * qty).toFixed(1)),
-        fat_g: Number((Number(matched.fat_g || 0) * qty).toFixed(1))
-      };
-    }
-    return item;
-  });
 }
 
 export default async function handler(req, res) {
@@ -126,14 +143,35 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'กรุณาระบุรายการอาหารหรือส่งรูปภาพ' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return res.status(500).json({ error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY' });
+  if (trimmedText.length > MAX_TEXT_LENGTH) {
+    return res.status(400).json({ error: 'ข้อความยาวเกินไป (สูงสุด 500 ตัวอักษร)' });
   }
 
+  // Reject meaningless text without any Thai/Latin letters or digits when no image is attached
+  if (!hasImage && !/[ก-๙a-zA-Z0-9]/.test(trimmedText)) {
+    return res.status(400).json({ error: 'กรุณาพิมพ์ชื่ออาหารที่ชัดเจน' });
+  }
+
+  if (hasImage) {
+    if (imageBase64.length > MAX_IMAGE_BASE64_LENGTH) {
+      return res.status(413).json({ error: 'ไฟล์รูปภาพใหญ่เกินไป' });
+    }
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      return res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูป JPEG, PNG หรือ WebP' });
+    }
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    console.error('[parse-food] Missing GEMINI_API_KEY');
+    return res.status(503).json({ error: 'ระบบ AI ยังไม่พร้อมใช้งานชั่วคราว' });
+  }
+
+  const safeMyFoods = Array.isArray(myFoods) ? myFoods.slice(0, 60) : [];
   const myFoodsContext =
-    Array.isArray(myFoods) && myFoods.length > 0
-      ? `คลังอาหารประจำตัวผู้ใช้ (ให้ยึดค่าต่อ 1 หน่วยตามนี้เป็นหลักถ้าตรงกัน):\n${myFoods
+    safeMyFoods.length > 0
+      ? `คลังอาหารประจำตัวผู้ใช้ (ให้ยึดค่าต่อ 1 หน่วยตามนี้เป็นหลักถ้าตรงกัน):\n${safeMyFoods
+          .filter((f) => f && f.food_name)
           .map(
             (f) =>
               `- ${f.food_name}: ${f.calories} kcal, โปรตีน ${f.protein_g}g, คาร์บ ${f.carbs_g}g, ไขมัน ${f.fat_g}g (${f.serving_note || ''})`
@@ -153,8 +191,8 @@ export default async function handler(req, res) {
   const imageInstructions = hasImage
     ? `
 คำสั่งสำหรับรูปภาพที่แนบมา:
-- ถ้ารูปเป็น "ฉลากข้อมูลโภชนาการ / หลังซอง 7-11": ให้อ่านชื่อสินค้าและตัวเลข พลังงานทั้งหมด (kcal), โปรตีน, คาร์โบไฮเดรต, ไขมัน ตามฉลากจริงอย่างแม่นยำ (ถ้ากินทั้งซองและฉลากระบุหลายหน่วยบริโภค ให้คูณให้เรียบร้อย)
-- ถ้ารูปเป็น "จานอาหาร / เครื่องดื่ม": ให้ระบุรายการอาหารทุกอย่างที่เห็นในรูป กะปริมาณตามความเป็นจริง และคำนวณแคลอรีและสารอาหารให้แม่นยำ
+- ถ้ารูปเป็น "ฉลากข้อมูลโภชนาการ / หลังซอง 7-11": ให้อ่านชื่อสินค้าและตัวเลข พลังงานทั้งหมด (kcal), โปรตีน, คาร์โบไฮเดรต, ไขมัน ตามฉลากจริงอย่างแม่นยำ
+- ถ้ารูปเป็น "จานอาหาร / เครื่องดื่ม": ระบุรายการอาหารทุกอย่างที่เห็น กะปริมาณตามจริง และคำนวณแคลอรีและสารอาหารให้แม่นยำ
 `
     : '';
 
@@ -173,8 +211,9 @@ export default async function handler(req, res) {
    - ใส่หน่วยให้ชัดเจนใน food_name เสมอ
 5. อาหารตามสั่งแบบผัด/ทอด บวกน้ำมันผัดตามจริง (~100-150 kcal) ยกเว้นระบุว่าคลีน/ไร้น้ำมัน/ต้ม/นึ่ง/ย่าง
 6. ตรวจสอบความสอดคล้องของตัวเลข: calories ต้องใกล้เคียง (protein_g * 4) + (carbs_g * 4) + (fat_g * 9)
+7. ถ้าข้อความไม่ใช่อาหารเลย ให้ตอบ {"items": []}
 ${imageInstructions}
-7. ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
+8. ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
 {
   "items": [
     {
@@ -194,20 +233,22 @@ ${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedTex
   if (hasImage) {
     requestParts.push({
       inline_data: {
-        mime_type: mimeType || 'image/jpeg',
+        mime_type: mimeType,
         data: imageBase64
       }
     });
   }
 
-  let lastError = null;
+  let lastError = 'ไม่สามารถคำนวณได้ในขณะนี้';
 
   for (const model of MODEL_CANDIDATES) {
     const thinkingVariants = model.startsWith('gemini-3')
-      ? [{ thinkingLevel: 'medium' }, { thinkingBudget: 2048 }, null]
-      : [{ thinkingBudget: 2048 }, null];
+      ? [{ thinkingLevel: 'medium' }, null]
+      : [null];
 
     for (const thinkingConfig of thinkingVariants) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
       try {
         const generationConfig = {
           responseMimeType: 'application/json',
@@ -215,25 +256,27 @@ ${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedTex
           ...(thinkingConfig ? { thinkingConfig } : {})
         };
 
+        // Pass API key via x-goog-api-key header (never in URL query string)
         const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey
+            },
             body: JSON.stringify({
               contents: [{ parts: requestParts }],
               generationConfig
-            })
+            }),
+            signal: controller.signal
           }
         );
 
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
         if (!response.ok) {
-          lastError = data?.error?.message || `Gemini API error (${model})`;
-          if (response.status === 400 && thinkingConfig) {
-            continue;
-          }
-          // On high demand (503), rate limit (429), or unavailable (404/403/5xx), fall back to next model
+          lastError = data?.error?.message || `AI unavailable (${response.status})`;
+          if (response.status === 400 && thinkingConfig) continue;
           if (
             response.status === 503 ||
             response.status === 429 ||
@@ -244,30 +287,31 @@ ${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedTex
           ) {
             break;
           }
-          return res.status(response.status).json({ error: lastError, detail: data });
+          return res.status(502).json({ error: 'ระบบ AI ไม่สามารถตอบกลับได้ ลองใหม่อีกครั้ง' });
         }
 
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
-        const rawJson = textPart?.text;
-        if (!rawJson) {
-          lastError = 'AI ไม่ส่งข้อมูลกลับมา';
+        const parsed = safeParseAiJson(textPart?.text);
+        if (!parsed) {
+          lastError = 'AI ส่งรูปแบบข้อมูลไม่ถูกต้อง';
           break;
         }
 
-        const parsed = JSON.parse(rawJson);
-        const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
-        const items = fixMyFoodsScaling(rawItems, myFoods);
-        return res.status(200).json({
-          items,
-          model,
-          refMatches: matchedRefs.length
-        });
+        const items = sanitizeAndScaleItems(parsed.items, safeMyFoods);
+        if (items.length === 0) {
+          return res.status(422).json({ error: 'ไม่พบรายการอาหาร ลองพิมพ์ชื่ออาหารให้ชัดเจนขึ้นครับ' });
+        }
+
+        return res.status(200).json({ items, model });
       } catch (err) {
-        lastError = err.message;
+        lastError = err.name === 'AbortError' ? 'AI ตอบช้าเกินกำหนด' : err.message;
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
 
-  return res.status(500).json({ error: lastError || 'คำนวณไม่สำเร็จ' });
+  console.error('[parse-food] All attempts failed:', lastError);
+  return res.status(503).json({ error: 'AI ไม่ว่างชั่วคราว ลองกดเพิ่มอีกครั้งในอีกสักครู่ครับ' });
 }
