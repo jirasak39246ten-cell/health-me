@@ -145,6 +145,32 @@ function safeParseAiJson(rawText) {
   }
 }
 
+function sanitizeCoachContext(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const n = (v, lo, hi) => {
+    const x = Number(v);
+    return Number.isFinite(x) ? Math.min(hi, Math.max(lo, Math.round(x))) : null;
+  };
+  return {
+    goal: ['lose', 'maintain', 'gain'].includes(raw.goal) ? raw.goal : null,
+    mealType: ['breakfast', 'lunch', 'dinner', 'snack'].includes(raw.mealType) ? raw.mealType : null,
+    targetKcal: n(raw.targetKcal, 800, 6000),
+    kcalRemaining: n(raw.kcalRemaining, -5000, 10000),
+    proteinLeft: n(raw.proteinLeft, 0, 500)
+  };
+}
+
+function buildContextBlock(ctx) {
+  if (!ctx) return '';
+  return [
+    '',
+    'บริบทผู้ใช้ (ตัวเลขเท่านั้น):',
+    JSON.stringify(ctx),
+    'ใช้บริบทนี้เพื่อเลือกขนาดเสิร์ฟที่สมเหตุสมผลเมื่อข้อความกำกวมเท่านั้น (เช่น "ข้าวน้อย", "กินนิดเดียว")',
+    'ห้ามปรับค่าโภชนาการให้ตรงกับเป้าหมายหรืองบแคลอรี่ ต้องประเมินตามอาหารจริงที่ผู้ใช้กิน'
+  ].join('\n');
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -158,7 +184,14 @@ export default async function handler(req, res) {
     return res.status(429).json({ error: 'ส่งคำขอถี่เกินไป รอสักครู่แล้วลองใหม่ครับ' });
   }
 
-  const { text = '', imageBase64 = '', mimeType = 'image/jpeg', myFoods = [] } = req.body || {};
+  const {
+    text = '',
+    imageBase64 = '',
+    mimeType = 'image/jpeg',
+    myFoods = [],
+    context: rawCoachCtx = null
+  } = req.body || {};
+  const coachCtx = sanitizeCoachContext(rawCoachCtx);
   const trimmedText = typeof text === 'string' ? text.trim() : '';
   const hasImage = typeof imageBase64 === 'string' && imageBase64.length > 50;
 
@@ -250,6 +283,7 @@ ${imageInstructions}
 }
 
 ${trimmedText ? `ข้อความจากผู้ใช้: "${trimmedText}"` : 'วิเคราะห์จากรูปภาพที่แนบมา'}
+${buildContextBlock(coachCtx)}
 `;
 
   const requestParts = [{ text: prompt }];

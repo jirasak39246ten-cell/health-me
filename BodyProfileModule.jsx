@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { supabase, isSupabaseConfigured, shiftDateString, getLocalDateString } from './supabaseClient.js';
+import { useCoachData, PROFILE_EVENT } from './coach/useCoachData.js';
+import ProfileInsights from './coach/ProfileInsights.jsx';
 
 const PROFILE_KEY = 'healthme_body_profile';
 
@@ -42,7 +44,13 @@ function simulateWeeksToTarget({ gender, age, heightCm, startWeight, targetWeigh
   return { weeks, etaLabel };
 }
 
-export default function BodyProfileModule({ goals, onRefreshShared }) {
+export default function BodyProfileModule({ goals, myFoods = [], onRefreshShared }) {
+  const todayStr = getLocalDateString();
+  const { ctx: coachCtx, reload: reloadCoach } = useCoachData({
+    date: todayStr,
+    goals,
+    myFoods
+  });
   const [latestWeight, setLatestWeight] = useState(null);
   const [weeklyWorkouts, setWeeklyWorkouts] = useState(0);
   const [actualAvgCal, setActualAvgCal] = useState(null);
@@ -185,6 +193,7 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
 
     try {
       localStorage.setItem(PROFILE_KEY, JSON.stringify(bodyProfile));
+      window.dispatchEvent(new Event(PROFILE_EVENT));
     } catch {
       // ignore
     }
@@ -218,7 +227,27 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
     }
     setToastMsg('บันทึกเรียบร้อย');
     setTimeout(() => setToastMsg(''), 2500);
+    reloadCoach();
     onRefreshShared?.();
+  };
+
+  const handleApplySuggested = async ({ calories, protein }) => {
+    if (!supabase) return;
+    if (!window.confirm(`เปลี่ยนเป้าเป็น ${calories} kcal / โปรตีน ${protein}g ใช่ไหม?`)) return;
+    const { error } = await supabase
+      .from('health_goals')
+      .update({
+        target_calories: calories,
+        target_protein_g: protein,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', goals.id || 1);
+    if (!error) {
+      setToastMsg('อัปเดตเป้าแนะนำแล้ว');
+      setTimeout(() => setToastMsg(''), 2500);
+      reloadCoach();
+      onRefreshShared?.();
+    }
   };
 
   return (
@@ -353,6 +382,8 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
           </div>
         </form>
       </section>
+
+      <ProfileInsights ctx={coachCtx} onApplyTarget={handleApplySuggested} />
     </>
   );
 }

@@ -3,9 +3,15 @@ import {
   supabase,
   isSupabaseConfigured,
   getLocalDateString,
-  shiftDateString,
-  formatThaiDate
+  shiftDateString
 } from './supabaseClient.js';
+import { useCoachData } from './coach/useCoachData.js';
+import {
+  buildAiContext,
+  validateParsedItems,
+  stripFlags,
+  FLAG_TEXT
+} from './coach/engine.js';
 
 const AI_CACHE_KEY = 'healthme_ai_cache_v1';
 
@@ -142,11 +148,23 @@ function CalRing({ pct, over }) {
   );
 }
 
-export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, onOpenMenu }) {
+export default function DailyLogModule({
+  goals,
+  myFoods = [],
+  onRefreshShared,
+  onOpenMenu,
+  onOpenCoach
+}) {
   const [today, setToday] = useState(() => getLocalDateString());
   const [logDate, setLogDate] = useState(() => getLocalDateString());
   const [meals, setMeals] = useState([]);
   const [loadingDay, setLoadingDay] = useState(false);
+  const [pendingCheck, setPendingCheck] = useState(null);
+  const { ctx: coachCtx, reload: reloadCoach } = useCoachData({
+    date: logDate,
+    goals,
+    myFoods
+  });
 
   // Midnight rollover: update `today` (and `logDate` if still on previous today) when returning to app
   useEffect(() => {
@@ -514,10 +532,17 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
+      const hour = new Date().getHours();
+      const autoMealType =
+        hour < 10 ? 'breakfast' : hour < 15 ? 'lunch' : hour < 21 ? 'dinner' : 'snack';
       const res = await fetch('/api/parse-food', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: raw, myFoods }),
+        body: JSON.stringify({
+          text: raw,
+          myFoods,
+          context: buildAiContext(coachCtx, autoMealType)
+        }),
         signal: controller.signal
       });
       const data = await res.json();
@@ -526,11 +551,26 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
         throw new Error('ไม่พบรายการอาหาร');
       }
 
-      setCachedAiItems(cacheKey, data.items);
+      const checked = validateParsedItems({
+        items: data.items,
+        targets: coachCtx.targets,
+        summary: coachCtx.today,
+        history: coachCtx.history
+      });
+      if (checked.items.length === 0) {
+        throw new Error('ไม่พบรายการอาหารที่ถูกต้อง');
+      }
 
-      const rows = data.items.map((item) => ({
+      if (checked.needsConfirm) {
+        setPendingCheck({ ...checked, rawText: raw, mealType: autoMealType });
+        return;
+      }
+
+      setCachedAiItems(cacheKey, stripFlags(checked.items));
+
+      const rows = stripFlags(checked.items).map((item) => ({
         log_date: logDate,
-        meal_type: 'general',
+        meal_type: autoMealType,
         raw_text: raw,
         food_name: (item.food_name || raw).trim(),
         calories: Math.round(Number(item.calories) || 0),
@@ -547,6 +587,7 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
       setManualOpen(false);
       setParseError('');
       fetchDayData();
+      reloadCoach();
     } catch (err) {
       const msg =
         err.name === 'AbortError'
@@ -783,6 +824,35 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     }
     showToast(`จำ "${meal.food_name}" ไว้ในคลังแล้ว`);
     onRefreshShared?.();
+  };
+
+  const handleConfirmPendingCheck = async () => {
+    if (!supabase || !pendingCheck || savingMeal) return;
+    setSavingMeal(true);
+    try {
+      const rows = stripFlags(pendingCheck.items).map((item) => ({
+        log_date: logDate,
+        meal_type: pendingCheck.mealType || 'general',
+        raw_text: pendingCheck.rawText || item.food_name,
+        food_name: item.food_name,
+        calories: item.calories,
+        protein_g: item.protein_g,
+        carbs_g: item.carbs_g,
+        fat_g: item.fat_g,
+        is_edited: false
+      }));
+      const { error } = await supabase.from('meals').insert(rows);
+      if (error) throw error;
+      setPendingCheck(null);
+      setFoodText('');
+      setParseError('');
+      fetchDayData();
+      reloadCoach();
+    } catch {
+      setParseError('บันทึกไม่สำเร็จ ลองใหม่อีกครั้ง');
+    } finally {
+      setSavingMeal(false);
+    }
   };
 
   // Camera / Photo AI food & 7-11 label analyzer
@@ -1226,6 +1296,56 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
             )}
           </form>
 
+          {/* Anomaly Confirmation Dialog (when AI estimate looks unusually high or mismatched) */}
+          {pendingCheck && (
+            <div
+              role="alertdialog"
+              aria-label="ตรวจสอบก่อนบันทึก"
+              className="card"
+              style={{ marginTop: 10, padding: 12 }}
+            >
+              <strong style={{ fontSize: 15 }}>ตรวจสอบก่อนบันทึก</strong>
+              <div className="meal-list" style={{ marginTop: 8, marginBottom: 10 }}>
+                {pendingCheck.items.map((it, idx) => (
+                  <div key={idx} className="meal-item" style={{ padding: 10 }}>
+                    <div className="meal-top">
+                      <strong>{it.food_name}</strong>
+                      <strong>{it.calories} kcal</strong>
+                    </div>
+                    {it.flags.map((f) => (
+                      <div key={f} className="muted" style={{ fontSize: 12 }}>
+                        ⚠️ {FLAG_TEXT[f]}
+                      </div>
+                    ))}
+                    {it.personal_median && (
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        ปกติคุณบันทึกไว้ราว {it.personal_median} kcal
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={handleConfirmPendingCheck}
+                  disabled={savingMeal}
+                >
+                  ยืนยันบันทึก
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setPendingCheck(null)}
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Undo Delete Toast (5s) */}
           {undoMeal && (
             <div className="coach-strip info" style={{ alignItems: 'center' }}>
@@ -1418,8 +1538,17 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
         </div>
       )}
 
-      {/* Floating Bottom Macro Summary Pill */}
-      <div className="floating-macro-bar">
+      {/* Floating Bottom Macro Summary Pill (tap to open CoachPanel) */}
+      <div
+        className="floating-macro-bar"
+        role="button"
+        tabIndex={0}
+        onClick={() => onOpenCoach?.()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') onOpenCoach?.();
+        }}
+        style={{ cursor: onOpenCoach ? 'pointer' : 'default' }}
+      >
         <div className="floating-cal-group">
           <CalRing pct={calPct} over={totals.calories > effectiveTargetCal} />
           <div>

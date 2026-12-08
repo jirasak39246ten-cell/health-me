@@ -6,6 +6,9 @@ import DailyLogModule from './DailyLogModule.jsx';
 import WorkoutModule from './WorkoutModule.jsx';
 import HealthReportModule from './HealthReportModule.jsx';
 import BodyProfileModule from './BodyProfileModule.jsx';
+import CoachPanel from './coach/CoachPanel.jsx';
+import { useCoachData } from './coach/useCoachData.js';
+import { getLocalDateString } from './supabaseClient.js';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -51,10 +54,43 @@ const DEFAULT_GOALS = {
 };
 
 const PAGE_TITLES = {
+  coach: 'โค้ชวันนี้',
   workout: 'ออกกำลังกาย',
   report: 'สรุปผล',
   body: 'ข้อมูลร่างกาย'
 };
+
+function CoachTabView({ goals, myFoods, onOpenProfile }) {
+  const today = getLocalDateString();
+  const { ctx, loading, error, reload } = useCoachData({ date: today, goals, myFoods });
+
+  const handleAddFood = async (food) => {
+    if (!supabase || !food?.food_name) return;
+    await supabase.from('meals').insert({
+      log_date: today,
+      meal_type: 'general',
+      raw_text: food.food_name,
+      food_name: food.food_name,
+      calories: Math.round(Number(food.calories || 0)),
+      protein_g: Number(food.protein_g || 0),
+      carbs_g: Number(food.carbs_g || 0),
+      fat_g: Number(food.fat_g || 0),
+      is_edited: false
+    });
+    reload();
+  };
+
+  return (
+    <CoachPanel
+      ctx={ctx}
+      loading={loading}
+      error={error}
+      onReload={reload}
+      onAddFood={handleAddFood}
+      onOpenProfile={onOpenProfile}
+    />
+  );
+}
 
 function App() {
   const [activeTab, setActiveTab] = useState('daily');
@@ -256,6 +292,14 @@ function App() {
               <span>📝</span>
               <span>บันทึกอาหาร</span>
             </button>
+            <button
+              type="button"
+              className={`drawer-item ${activeTab === 'coach' ? 'active' : ''}`}
+              onClick={() => selectTab('coach')}
+            >
+              <span>🤖</span>
+              <span>โค้ชวันนี้</span>
+            </button>
             <div className="drawer-divider" />
             <button
               type="button"
@@ -318,6 +362,15 @@ function App() {
               myFoods={myFoods}
               onRefreshShared={loadSharedData}
               onOpenMenu={() => setDrawerOpen(true)}
+              onOpenCoach={() => selectTab('coach')}
+            />
+          )}
+
+          {activeTab === 'coach' && (
+            <CoachTabView
+              goals={goals}
+              myFoods={myFoods}
+              onOpenProfile={() => selectTab('body')}
             />
           )}
 
@@ -332,7 +385,11 @@ function App() {
           )}
 
           {activeTab === 'body' && (
-            <BodyProfileModule goals={goals} onRefreshShared={loadSharedData} />
+            <BodyProfileModule
+              goals={goals}
+              myFoods={myFoods}
+              onRefreshShared={loadSharedData}
+            />
           )}
         </ErrorBoundary>
       </main>

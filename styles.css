@@ -1210,3 +1210,34 @@ textarea {
   color: #166534;
 }
 
+/* Coach Panel Macro Progress Bars */
+.coach-bar {
+  margin-bottom: 10px;
+}
+
+.coach-bar__head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.coach-bar__track {
+  height: 10px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.coach-bar__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.25s ease;
+}
+
+.coach-bar__fill.is-over {
+  background: var(--accent-red);
+}
+
