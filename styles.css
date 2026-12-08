@@ -593,3 +593,189 @@ textarea {
   background: var(--border);
   margin: 12px 0;
 }
+
+/* Minimalist Notepad Food Log */
+.notepad-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 18px 18px 14px;
+  box-shadow: var(--shadow-sm);
+  min-height: 290px;
+  display: flex;
+  flex-direction: column;
+}
+
+.notepad-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.notepad-day {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.15;
+  margin: 0;
+}
+
+.notepad-cals-sub {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.pill-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px;
+  margin-bottom: 14px;
+  gap: 4px;
+}
+
+.pill-tab {
+  flex: 1;
+  min-height: 34px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.pill-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.notepad-lines {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.notepad-row {
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.notepad-row-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 2px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.notepad-row-name {
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.notepad-row-cal {
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.notepad-row-detail {
+  padding: 8px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notepad-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px 4px;
+}
+
+.notepad-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 17px;
+  color: var(--text);
+  padding: 6px 0;
+}
+
+.notepad-input::placeholder {
+  color: #94a3b8;
+}
+
+/* Floating Macro Summary Pill */
+.floating-macro-bar {
+  position: sticky;
+  bottom: calc(var(--nav-height) + var(--safe-bottom) + 10px);
+  z-index: 25;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 10px 14px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.floating-cal-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.floating-cal-main {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.floating-cal-left {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.floating-macros {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.floating-macro-item {
+  text-align: center;
+}
+
+.floating-macro-val {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.floating-macro-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
