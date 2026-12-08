@@ -59,7 +59,10 @@ function App() {
   const [myFoods, setMyFoods] = useState([]);
   const [syncStatus, setSyncStatus] = useState('connecting');
   const [dbError, setDbError] = useState('');
+  const [pullDist, setPullDist] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const touchStartRef = useRef(null);
+  const pullEligibleRef = useRef(false);
 
   const loadSharedData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) {
@@ -121,13 +124,42 @@ function App() {
       )
     ) {
       touchStartRef.current = null;
+      pullEligibleRef.current = false;
       return;
     }
     const t = e.touches[0];
     touchStartRef.current = { x: t.clientX, y: t.clientY };
+
+    const notepadEl = document.querySelector('.notepad-lines');
+    const atTop =
+      window.scrollY <= 0 && (!notepadEl || notepadEl.scrollTop <= 0);
+    pullEligibleRef.current = atTop && !drawerOpen;
+  };
+
+  const handleTouchMove = (e) => {
+    if (!pullEligibleRef.current || !touchStartRef.current) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchStartRef.current.x;
+    const dy = t.clientY - touchStartRef.current.y;
+    if (dy > 12 && dy > Math.abs(dx) * 1.4) {
+      setPullDist(Math.min(110, Math.round(dy * 0.6)));
+    } else if (dy <= 0) {
+      setPullDist(0);
+    }
   };
 
   const handleTouchEnd = (e) => {
+    if (pullEligibleRef.current && pullDist >= 62) {
+      setRefreshing(true);
+      setPullDist(0);
+      pullEligibleRef.current = false;
+      touchStartRef.current = null;
+      window.location.reload();
+      return;
+    }
+    setPullDist(0);
+    pullEligibleRef.current = false;
+
     if (!touchStartRef.current) return;
     const t = e.changedTouches[0];
     const dx = t.clientX - touchStartRef.current.x;
@@ -153,8 +185,18 @@ function App() {
     <div
       className="app-shell"
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
     >
+      {(pullDist > 15 || refreshing) && (
+        <div className="ptr-indicator">
+          {refreshing
+            ? '↻ กำลังรีเฟรช...'
+            : pullDist >= 62
+              ? '↻ ปล่อยเพื่อรีเฟรช'
+              : '↓ ดึงลงเพื่อรีเฟรช'}
+        </div>
+      )}
       <div
         className={`drawer-backdrop ${drawerOpen ? 'open' : ''}`}
         onClick={() => setDrawerOpen(false)}

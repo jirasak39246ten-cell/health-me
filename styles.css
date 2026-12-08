@@ -186,6 +186,25 @@ textarea {
   font-weight: 700;
 }
 
+/* Clean Pull-to-Refresh indicator (hidden until pulled) */
+.ptr-indicator {
+  position: fixed;
+  top: calc(var(--safe-top) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary-text);
+  pointer-events: none;
+}
+
 /* Cards */
 .card {
   background: var(--surface);
