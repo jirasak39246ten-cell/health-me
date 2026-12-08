@@ -8,19 +8,21 @@ import {
 
 const MAX_TCX_BYTES = 15 * 1024 * 1024; // 15 MB
 
-function getAgeBasedHrLimit() {
+function getAgeBasedHrMax() {
   try {
     const saved = localStorage.getItem('healthme_body_profile');
     if (saved) {
       const age = Number(JSON.parse(saved)?.age);
-      if (age >= 15 && age <= 90) {
-        return Math.round((220 - age) * 0.8);
-      }
+      if (age >= 15 && age <= 90) return 220 - age;
     }
   } catch {
     // ignore
   }
-  return 150;
+  return 185;
+}
+
+function getAgeBasedHrLimit() {
+  return Math.round(getAgeBasedHrMax() * 0.8);
 }
 
 /**
@@ -129,6 +131,33 @@ function parseTcxXml(xmlText) {
       ? Math.round(lapCadences.reduce((a, b) => a + b, 0) / lapCadences.length)
       : null;
 
+  // Compute Heart Rate Zone 1-5 breakdown from Trackpoint HeartRateBpm values
+  const hrMax = getAgeBasedHrMax();
+  const trackHrValues = getElementsByLocalName(doc, 'HeartRateBpm')
+    .map((el) => Number(getFirstTextByLocalName(el, 'Value') || 0))
+    .filter((v) => v > 40 && v < 230);
+
+  let hrZones = null;
+  if (trackHrValues.length >= 10) {
+    const counts = [0, 0, 0, 0, 0];
+    trackHrValues.forEach((hr) => {
+      const pct = hr / hrMax;
+      if (pct < 0.6) counts[0] += 1;
+      else if (pct < 0.7) counts[1] += 1;
+      else if (pct < 0.8) counts[2] += 1;
+      else if (pct < 0.9) counts[3] += 1;
+      else counts[4] += 1;
+    });
+    const total = trackHrValues.length;
+    hrZones = [
+      { z: 'Z1', pct: Math.round((counts[0] / total) * 100), color: '#94a3b8' },
+      { z: 'Z2', pct: Math.round((counts[1] / total) * 100), color: '#14b8a6' },
+      { z: 'Z3', pct: Math.round((counts[2] / total) * 100), color: '#22c55e' },
+      { z: 'Z4', pct: Math.round((counts[3] / total) * 100), color: '#f59e0b' },
+      { z: 'Z5', pct: Math.round((counts[4] / total) * 100), color: '#ef4444' }
+    ];
+  }
+
   return {
     workout_date: workoutDate,
     activity_type: activityType,
@@ -138,7 +167,8 @@ function parseTcxXml(xmlText) {
     max_hr: maxHr,
     avg_cadence: avgCadence,
     calories_burned: Math.round(totalCalories),
-    note: notesText
+    note: notesText,
+    hrZones
   };
 }
 
@@ -547,6 +577,50 @@ export default function WorkoutModule() {
                 <div className="stat-val">{parsedPreview.calories_burned || '-'} kcal</div>
               </div>
             </div>
+
+            {parsedPreview.hrZones && (
+              <div style={{ marginBottom: 12 }}>
+                <div className="field-label" style={{ marginBottom: 6 }}>
+                  สัดส่วนโซนหัวใจ
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    height: 12,
+                    borderRadius: 999,
+                    overflow: 'hidden',
+                    background: '#e2e8f0',
+                    marginBottom: 6
+                  }}
+                >
+                  {parsedPreview.hrZones.map((zone) =>
+                    zone.pct > 0 ? (
+                      <div
+                        key={zone.z}
+                        style={{ width: `${zone.pct}%`, background: zone.color }}
+                        title={`${zone.z}: ${zone.pct}%`}
+                      />
+                    ) : null
+                  )}
+                </div>
+                <div className="macro-pills" style={{ marginTop: 0 }}>
+                  {parsedPreview.hrZones.map((zone) => (
+                    <span key={zone.z} className="pill" style={{ fontSize: 12 }}>
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 999,
+                          background: zone.color,
+                          display: 'inline-block'
+                        }}
+                      />
+                      {zone.z} {zone.pct}%
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <input
               className="input"

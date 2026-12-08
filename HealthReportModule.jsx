@@ -66,6 +66,21 @@ function WeightCaloriesChart({ series, targetWeight, targetCalories }) {
 
   const morningPath = buildPath('morningWeight');
   const eveningPath = buildPath('eveningWeight');
+  // 7-day moving average smooth trend line (B3)
+  const maPath = useMemo(() => {
+    const pts = [];
+    for (let i = 0; i < series.length; i += 1) {
+      const windowVals = [];
+      for (let j = Math.max(0, i - 6); j <= i; j += 1) {
+        if (series[j].morningWeight != null) windowVals.push(series[j].morningWeight);
+      }
+      if (windowVals.length > 0 && series[i].morningWeight != null) {
+        const avg = windowVals.reduce((a, b) => a + b, 0) / windowVals.length;
+        pts.push(`${xAt(i)},${yWeight(avg)}`);
+      }
+    }
+    return pts.length > 1 ? `M ${pts.join(' L ')}` : '';
+  }, [series, minW, wSpan]);
   const targetWeightY = yWeight(targetWeight);
   const targetCalY = yCal(targetCalories);
   const barW = Math.min(20, Math.max(8, plotW / Math.max(series.length * 1.8, 4)));
@@ -134,15 +149,19 @@ function WeightCaloriesChart({ series, targetWeight, targetCalories }) {
 
         {/* Weight Lines */}
         {morningPath && (
-          <path d={morningPath} fill="none" stroke="#0f766e" strokeWidth="2.5" />
+          <path d={morningPath} fill="none" stroke="#0f766e" strokeWidth="2" opacity="0.5" />
+        )}
+        {maPath && (
+          <path d={maPath} fill="none" stroke="#0f766e" strokeWidth="3" />
         )}
         {eveningPath && (
           <path
             d={eveningPath}
             fill="none"
             stroke="#2563eb"
-            strokeWidth="2"
+            strokeWidth="1.5"
             strokeDasharray="4 2"
+            opacity="0.7"
           />
         )}
 
@@ -354,8 +373,68 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
       workouts.reduce((s, w) => s + Number(w.distance_m || 0), 0) / 1000
     ).toFixed(1);
 
-    return { avgCal, avgPro, latestWeight, totalDistKm };
+    // Weekly summary (last 7 days) & logging streak (B5 + E1)
+    const todayStr = getLocalDateString();
+    const since7 = shiftDateString(todayStr, -6);
+    const weekDays = chartSeries.filter((d) => d.date >= since7 && d.calories > 0);
+    const weekLoggedCount = weekDays.length;
+    const weekAvgCal = weekLoggedCount
+      ? Math.round(weekDays.reduce((s, d) => s + d.calories, 0) / weekLoggedCount)
+      : 0;
+    const weekAvgPro = weekLoggedCount
+      ? Math.round(weekDays.reduce((s, d) => s + d.protein, 0) / weekLoggedCount)
+      : 0;
+
+    // Count consecutive logged days ending today or yesterday (with 1-day freeze grace)
+    const loggedSet = new Set(chartSeries.filter((d) => d.calories > 0).map((d) => d.date));
+    let streak = 0;
+    let cursor = loggedSet.has(todayStr) ? todayStr : shiftDateString(todayStr, -1);
+    while (loggedSet.has(cursor) && streak < 365) {
+      streak += 1;
+      cursor = shiftDateString(cursor, -1);
+    }
+
+    return {
+      avgCal,
+      avgPro,
+      latestWeight,
+      totalDistKm,
+      weekLoggedCount,
+      weekAvgCal,
+      weekAvgPro,
+      streak
+    };
   }, [chartSeries, workouts]);
+
+  const handleExportJson = async () => {
+    if (!supabase) return;
+    try {
+      const [mRes, lRes, wRes, fRes] = await Promise.all([
+        supabase.from('meals').select('*').order('log_date', { ascending: false }),
+        supabase.from('health_logs').select('*').order('log_date', { ascending: false }),
+        supabase.from('workouts').select('*').order('workout_date', { ascending: false }),
+        supabase.from('my_foods').select('*').order('food_name', { ascending: true })
+      ]);
+      const bundle = {
+        exported_at: new Date().toISOString(),
+        goals,
+        meals: mRes.data || [],
+        health_logs: lRes.data || [],
+        workouts: wRes.data || [],
+        my_foods: fRes.data || []
+      };
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `healthme-backup-${getLocalDateString()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('ดาวน์โหลดไฟล์สำรองข้อมูลแล้ว');
+    } catch {
+      setErrMsg('ส่งออกข้อมูลไม่สำเร็จ');
+    }
+  };
 
   const handleAddMyFood = async (e) => {
     e.preventDefault();
@@ -476,6 +555,30 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
     <>
       {toastMsg && <div className="alert alert-success">{toastMsg}</div>}
       {errMsg && <div className="alert alert-error">{errMsg}</div>}
+
+      {/* Weekly Check-in & Logging Streak */}
+      <section className="card">
+        <div className="card-header">
+          <h2 className="card-title">สรุป 7 วันล่าสุด</h2>
+          {summary.streak > 0 && (
+            <span className="pill green">🔥 บันทึกต่อเนื่อง {summary.streak} วัน</span>
+          )}
+        </div>
+        <div className="grid-3">
+          <div className="stat-box">
+            <div className="stat-label">บันทึกแล้ว</div>
+            <div className="stat-val">{summary.weekLoggedCount} / 7 วัน</div>
+          </div>
+          <div className="stat-box">
+            <div className="stat-label">แคลเฉลี่ย/วัน</div>
+            <div className="stat-val">{summary.weekAvgCal.toLocaleString()}</div>
+          </div>
+          <div className="stat-box">
+            <div className="stat-label">โปรตีนเฉลี่ย</div>
+            <div className="stat-val">{summary.weekAvgPro}g</div>
+          </div>
+        </div>
+      </section>
 
       {/* Summary & Chart */}
       <section className="card">
@@ -768,6 +871,15 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
             ))}
           </div>
         )}
+      </section>
+      {/* Data Backup Export */}
+      <section className="card">
+        <div className="card-header" style={{ marginBottom: 0 }}>
+          <h2 className="card-title">สำรองข้อมูล</h2>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportJson}>
+            ส่งออก JSON
+          </button>
+        </div>
       </section>
     </>
   );

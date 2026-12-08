@@ -7,6 +7,37 @@ import {
   formatThaiDate
 } from './supabaseClient.js';
 
+const AI_CACHE_KEY = 'healthme_ai_cache_v1';
+
+function getCachedAiItems(key) {
+  try {
+    const map = JSON.parse(localStorage.getItem(AI_CACHE_KEY) || '{}');
+    const entry = map[key];
+    if (entry && Date.now() - entry.ts < 7 * 24 * 60 * 60 * 1000 && Array.isArray(entry.items)) {
+      return entry.items;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function setCachedAiItems(key, items) {
+  try {
+    const map = JSON.parse(localStorage.getItem(AI_CACHE_KEY) || '{}');
+    map[key] = { ts: Date.now(), items };
+    // Keep cache compact (latest 40 queries)
+    const keys = Object.keys(map);
+    if (keys.length > 40) {
+      keys.sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0));
+      keys.slice(0, keys.length - 40).forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(AI_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 function getThaiDayName(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
@@ -171,7 +202,11 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
   const photoInputRef = useRef(null);
 
   const [statusMsg, setStatusMsg] = useState('');
+  const [undoMeal, setUndoMeal] = useState(null);
+  const undoTimerRef = useRef(null);
   const [missedYesterday, setMissedYesterday] = useState(false);
+  const [yesterdayMeals, setYesterdayMeals] = useState([]);
+  const [frequentFoods, setFrequentFoods] = useState([]);
   const [dismissMissed, setDismissMissed] = useState(false);
 
   const showToast = (msg) => {
@@ -179,19 +214,61 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     setTimeout(() => setStatusMsg(''), 2600);
   };
 
-  // Check if yesterday has zero logged meals (reminder when viewing today)
+  // Fetch top frequent foods from last 30 days of meals (A1: zero-AI quick add)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const since30 = shiftDateString(today, -29);
+    supabase
+      .from('meals')
+      .select('food_name, calories, protein_g, carbs_g, fat_g')
+      .gte('log_date', since30)
+      .order('created_at', { ascending: false })
+      .limit(150)
+      .then(({ data }) => {
+        if (!Array.isArray(data)) return;
+        const counts = new Map();
+        data.forEach((m) => {
+          const name = String(m?.food_name || '').trim();
+          if (!name) return;
+          const prev = counts.get(name);
+          if (prev) {
+            prev.count += 1;
+          } else {
+            counts.set(name, {
+              id: `freq-${name}`,
+              food_name: name,
+              calories: Number(m.calories || 0),
+              protein_g: Number(m.protein_g || 0),
+              carbs_g: Number(m.carbs_g || 0),
+              fat_g: Number(m.fat_g || 0),
+              count: 1
+            });
+          }
+        });
+        const sorted = Array.from(counts.values())
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 10);
+        setFrequentFoods(sorted);
+      });
+  }, [today]);
+
+  // Check yesterday's meals (for missed reminder OR 1-tap "Copy Yesterday" A2)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || logDate !== today) {
       setMissedYesterday(false);
+      setYesterdayMeals([]);
       return;
     }
     const yest = shiftDateString(today, -1);
     supabase
       .from('meals')
-      .select('id', { count: 'exact', head: true })
+      .select('food_name, calories, protein_g, carbs_g, fat_g, meal_type')
       .eq('log_date', yest)
-      .then(({ count }) => {
-        setMissedYesterday(count === 0);
+      .order('created_at', { ascending: true })
+      .then(({ data }) => {
+        const list = Array.isArray(data) ? data : [];
+        setYesterdayMeals(list);
+        setMissedYesterday(list.length === 0);
       });
   }, [logDate, today]);
 
@@ -281,7 +358,21 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     );
   }, [meals]);
 
-  const safeMyFoods = Array.isArray(myFoods) ? myFoods : [];
+  // Combine my_foods + frequent foods from meals history (deduped)
+  const combinedSuggestions = useMemo(() => {
+    const safeMy = Array.isArray(myFoods) ? myFoods : [];
+    const seen = new Set(safeMy.map((f) => String(f?.food_name || '').trim().toLowerCase()));
+    const merged = [...safeMy];
+    frequentFoods.forEach((f) => {
+      const key = f.food_name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(f);
+      }
+    });
+    return merged;
+  }, [myFoods, frequentFoods]);
+
   const filteredSuggestions = useMemo(() => {
     const q = foodText
       .replace(/7-11/g, '__SEVEN__')
@@ -289,11 +380,11 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
       .replace(/__SEVEN__/g, '7-11')
       .trim()
       .toLowerCase();
-    if (!q) return safeMyFoods;
-    return safeMyFoods.filter((f) =>
+    if (!q) return combinedSuggestions;
+    return combinedSuggestions.filter((f) =>
       String(f?.food_name ?? '').toLowerCase().includes(q)
     );
-  }, [foodText, safeMyFoods]);
+  }, [foodText, combinedSuggestions]);
 
   const typedQty = useMemo(() => {
     const q = extractFoodQty(foodText);
@@ -359,6 +450,35 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     setParsing(true);
     setParseError('');
 
+    // Check client-side AI cache first (0ms & 0 API quota for repeated exact inputs)
+    const cacheKey = raw.toLowerCase();
+    const cachedItems = getCachedAiItems(cacheKey);
+    if (cachedItems && cachedItems.length > 0) {
+      try {
+        const rows = cachedItems.map((item) => ({
+          log_date: logDate,
+          meal_type: 'general',
+          raw_text: raw,
+          food_name: (item.food_name || raw).trim(),
+          calories: Math.round(Number(item.calories) || 0),
+          protein_g: Number(item.protein_g || 0),
+          carbs_g: Number(item.carbs_g || 0),
+          fat_g: Number(item.fat_g || 0),
+          is_edited: false
+        }));
+        const { error } = await supabase.from('meals').insert(rows);
+        if (error) throw error;
+        setFoodText('');
+        setManualOpen(false);
+        setParseError('');
+        fetchDayData();
+        setParsing(false);
+        return;
+      } catch {
+        // fall through to live API if needed
+      }
+    }
+
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 25000);
 
@@ -374,6 +494,8 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
       if (!Array.isArray(data.items) || data.items.length === 0) {
         throw new Error('ไม่พบรายการอาหาร');
       }
+
+      setCachedAiItems(cacheKey, data.items);
 
       const rows = data.items.map((item) => ({
         log_date: logDate,
@@ -549,19 +671,66 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     fetchDayData();
   };
 
-  const handleDeleteMeal = async (mealId) => {
-    if (!supabase || savingMeal) return;
-    if (!window.confirm('ลบรายการอาหารนี้ใช่ไหม?')) return;
+  const handleCopyYesterday = async () => {
+    if (!supabase || savingMeal || yesterdayMeals.length === 0) return;
     setSavingMeal(true);
     try {
-      const { error } = await supabase.from('meals').delete().eq('id', mealId);
+      const rows = yesterdayMeals.map((m) => ({
+        log_date: logDate,
+        meal_type: m.meal_type || 'general',
+        raw_text: m.food_name,
+        food_name: m.food_name,
+        calories: Number(m.calories || 0),
+        protein_g: Number(m.protein_g || 0),
+        carbs_g: Number(m.carbs_g || 0),
+        fat_g: Number(m.fat_g || 0),
+        is_edited: false
+      }));
+      const { error } = await supabase.from('meals').insert(rows);
+      if (error) throw error;
+      showToast(`คัดลอก ${rows.length} รายการจากเมื่อวานแล้ว`);
+      fetchDayData();
+    } catch {
+      setParseError('คัดลอกมื้อเมื่อวานไม่สำเร็จ');
+    } finally {
+      setSavingMeal(false);
+    }
+  };
+
+  const handleDeleteMeal = async (meal) => {
+    if (!supabase || savingMeal || !meal?.id) return;
+    setSavingMeal(true);
+    try {
+      const { error } = await supabase.from('meals').delete().eq('id', meal.id);
       if (!error) {
         setExpandedMealId(null);
+        setUndoMeal(meal);
+        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = setTimeout(() => setUndoMeal(null), 5000);
         fetchDayData();
       }
     } finally {
       setSavingMeal(false);
     }
+  };
+
+  const handleUndoDelete = async () => {
+    if (!supabase || !undoMeal) return;
+    const restore = undoMeal;
+    setUndoMeal(null);
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    await supabase.from('meals').insert({
+      log_date: restore.log_date || logDate,
+      meal_type: restore.meal_type || 'general',
+      raw_text: restore.raw_text || restore.food_name,
+      food_name: restore.food_name,
+      calories: Number(restore.calories || 0),
+      protein_g: Number(restore.protein_g || 0),
+      carbs_g: Number(restore.carbs_g || 0),
+      fat_g: Number(restore.fat_g || 0),
+      is_edited: Boolean(restore.is_edited)
+    });
+    fetchDayData();
   };
 
   const handleSaveToMyFoods = async (meal) => {
@@ -654,7 +823,7 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
   };
 
   const showSuggestBar =
-    myFoods.length > 0 && (inputFocused || foodText.trim().length > 0);
+    combinedSuggestions.length > 0 && (inputFocused || foodText.trim().length > 0);
 
   // Recent 4 days window (3 days back + today) for the iPhone-style horizontal strip
   const recentDays = useMemo(() => {
@@ -991,7 +1160,7 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
                       <button
                         type="button"
                         className="btn btn-danger btn-sm"
-                        onClick={() => handleDeleteMeal(meal.id)}
+                        onClick={() => handleDeleteMeal(meal)}
                       >
                         ลบ
                       </button>
@@ -1025,6 +1194,35 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
               </button>
             )}
           </form>
+
+          {/* Undo Delete Toast (5s) */}
+          {undoMeal && (
+            <div className="coach-strip info" style={{ alignItems: 'center' }}>
+              <span>ลบ "{undoMeal.food_name}" แล้ว</span>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={handleUndoDelete}
+              >
+                เลิกทำ
+              </button>
+            </div>
+          )}
+
+          {/* 1-Tap Copy Yesterday (when today is empty and yesterday has meals) */}
+          {logDate === today && meals.length === 0 && yesterdayMeals.length > 0 && (
+            <div className="coach-strip info" style={{ alignItems: 'center' }}>
+              <span>เมื่อวานบันทึกไว้ {yesterdayMeals.length} รายการ</span>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={handleCopyYesterday}
+                disabled={savingMeal}
+              >
+                คัดลอกเมื่อวาน
+              </button>
+            </div>
+          )}
 
           {/* Specific Daily Coach Alert */}
           {dailyCoach && (
