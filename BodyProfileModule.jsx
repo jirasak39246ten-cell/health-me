@@ -45,6 +45,8 @@ function simulateWeeksToTarget({ gender, age, heightCm, startWeight, targetWeigh
 export default function BodyProfileModule({ goals, onRefreshShared }) {
   const [latestWeight, setLatestWeight] = useState(null);
   const [weeklyWorkouts, setWeeklyWorkouts] = useState(0);
+  const [actualAvgCal, setActualAvgCal] = useState(null);
+  const [loggedDaysCount, setLoggedDaysCount] = useState(0);
   const [bodyProfile, setBodyProfile] = useState(() => {
     try {
       const saved = localStorage.getItem(PROFILE_KEY);
@@ -87,16 +89,25 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
         .order('log_date', { ascending: false })
         .limit(1)
         .maybeSingle(),
-      supabase
-        .from('workouts')
-        .select('id')
-        .gte('workout_date', since14)
-    ]).then(([weightRes, workoutRes]) => {
+      supabase.from('workouts').select('id').gte('workout_date', since14),
+      supabase.from('meals').select('log_date, calories').gte('log_date', since14)
+    ]).then(([weightRes, workoutRes, mealsRes]) => {
       if (weightRes.data?.weight_morning_kg != null) {
         setLatestWeight(Number(weightRes.data.weight_morning_kg));
       }
       if (workoutRes.data) {
         setWeeklyWorkouts(workoutRes.data.length / 2);
+      }
+      if (Array.isArray(mealsRes.data) && mealsRes.data.length > 0) {
+        const byDay = new Map();
+        mealsRes.data.forEach((m) => {
+          byDay.set(m.log_date, (byDay.get(m.log_date) || 0) + Number(m.calories || 0));
+        });
+        const totals = Array.from(byDay.values()).filter((v) => v > 0);
+        if (totals.length > 0) {
+          setLoggedDaysCount(totals.length);
+          setActualAvgCal(Math.round(totals.reduce((a, b) => a + b, 0) / totals.length));
+        }
       }
     });
   }, []);
@@ -140,6 +151,20 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
       dailyCal: recommendedCal
     });
 
+    // Real-world ETA based on actual average logged calories (when >= 3 days logged)
+    const realSim =
+      loggedDaysCount >= 3 && actualAvgCal
+        ? simulateWeeksToTarget({
+            gender: bodyProfile.gender,
+            age: a,
+            heightCm: h,
+            startWeight: w,
+            targetWeight: tw,
+            activityFactor,
+            dailyCal: actualAvgCal
+          })
+        : null;
+
     return {
       bmr,
       tdee,
@@ -147,9 +172,11 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
       recommendedPro,
       diffKg,
       weeks: sim.weeks,
-      etaLabel: sim.etaLabel
+      etaLabel: sim.etaLabel,
+      realWeeks: realSim?.weeks ?? null,
+      realEtaLabel: realSim?.etaLabel ?? null
     };
-  }, [bodyProfile, targetWeight, weeklyWorkouts]);
+  }, [bodyProfile, targetWeight, weeklyWorkouts, actualAvgCal, loggedDaysCount]);
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -298,9 +325,20 @@ export default function BodyProfileModule({ goals, onRefreshShared }) {
                   <span className="pill green">ต้องลด {analysis.diffKg} kg</span>
                   {analysis.weeks != null && (
                     <span className="pill">
-                      ประมาณ {analysis.weeks} สัปดาห์ • {analysis.etaLabel}
+                      ตามแผน ~{analysis.weeks} สัปดาห์ • {analysis.etaLabel}
                     </span>
                   )}
+                </div>
+              )}
+
+              {loggedDaysCount >= 3 && actualAvgCal != null && (
+                <div className="alert alert-info" style={{ padding: '9px 12px', fontSize: 13 }}>
+                  กินจริง {loggedDaysCount} วันล่าสุดเฉลี่ย <strong>{actualAvgCal.toLocaleString()} kcal/วัน</strong>
+                  {analysis.diffKg > 0.1 && analysis.realWeeks != null
+                    ? ` → คาดว่าจะถึงเป้าใน ~${analysis.realWeeks} สัปดาห์ (${analysis.realEtaLabel})`
+                    : analysis.diffKg > 0.1 && actualAvgCal >= analysis.tdee
+                      ? ' → สูงกว่า TDEE ยังไม่เกิดการลดน้ำหนัก แนะนำคุมให้ใกล้เป้า'
+                      : ''}
                 </div>
               )}
             </>

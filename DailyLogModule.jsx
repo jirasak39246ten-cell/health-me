@@ -207,6 +207,7 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
   const [missedYesterday, setMissedYesterday] = useState(false);
   const [yesterdayMeals, setYesterdayMeals] = useState([]);
   const [frequentFoods, setFrequentFoods] = useState([]);
+  const [dayWorkoutCal, setDayWorkoutCal] = useState(0);
   const [dismissMissed, setDismissMissed] = useState(false);
 
   const showToast = (msg) => {
@@ -307,16 +308,25 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
     setLoadingDay(true);
     setLoadError('');
     try {
-      const { data: mealsData, error: mealsErr } = await supabase
-        .from('meals')
-        .select('*')
-        .eq('log_date', logDate)
-        .order('created_at', { ascending: true });
+      const [{ data: mealsData, error: mealsErr }, { data: workoutData }] = await Promise.all([
+        supabase
+          .from('meals')
+          .select('*')
+          .eq('log_date', logDate)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('workouts')
+          .select('calories_burned')
+          .eq('workout_date', logDate)
+      ]);
 
       if (mealsErr) throw mealsErr;
-      // Ignore stale responses if the user switched dates while this request was in flight
       if (seq !== fetchSeqRef.current) return;
       setMeals(mealsData || []);
+      const burned = Array.isArray(workoutData)
+        ? workoutData.reduce((s, w) => s + Number(w.calories_burned || 0), 0)
+        : 0;
+      setDayWorkoutCal(burned);
     } catch {
       if (seq !== fetchSeqRef.current) return;
       setLoadError('โหลดข้อมูลมื้ออาหารไม่สำเร็จ ลองดึงหน้าจอลงเพื่อรีเฟรช');
@@ -393,50 +403,71 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
 
   const targetCal = Number(goals.target_calories || 1800);
   const targetPro = Number(goals.target_protein_g || 120);
-  const calPct = Math.round((totals.calories / targetCal) * 100);
-  const calLeft = Math.max(0, targetCal - totals.calories);
+  const effectiveTargetCal = targetCal + Math.round(dayWorkoutCal * 0.5);
+  const calPct = Math.round((totals.calories / effectiveTargetCal) * 100);
+  const calLeft = Math.max(0, effectiveTargetCal - totals.calories);
 
-  // Specific actionable daily nutrition feedback
+  // Specific actionable daily nutrition feedback using my_foods + today's workout + body goals
   const dailyCoach = useMemo(() => {
-    if (meals.length === 0) return null;
+    if (meals.length === 0) {
+      if (dayWorkoutCal > 0) {
+        return {
+          tone: 'info',
+          text: `วันนี้ออกกำลังกายเผาผลาญ ${dayWorkoutCal} kcal อย่าลืมเติมโปรตีนให้ถึงเป้า ${targetPro}g`
+        };
+      }
+      return null;
+    }
     const proDeficit = Math.round(targetPro - totals.protein);
-    const overCal = Math.round(totals.calories - targetCal);
+    const overCal = Math.round(totals.calories - effectiveTargetCal);
     const hourNow = new Date().getHours();
     const isToday = logDate === today;
+
+    // Pick best high-protein items from user's own my_foods that fit remaining calories
+    const smartPicks = (Array.isArray(myFoods) ? myFoods : [])
+      .filter((f) => Number(f?.protein_g || 0) >= 6 && Number(f?.calories || 0) <= Math.max(calLeft + 80, 250))
+      .sort((a, b) => Number(b.protein_g || 0) / Math.max(1, Number(b.calories || 1)) - Number(a.protein_g || 0) / Math.max(1, Number(a.calories || 1)))
+      .slice(0, 2)
+      .map((f) => `${f.food_name} (+${f.protein_g}g)`);
+
+    const pickText =
+      smartPicks.length > 0
+        ? smartPicks.join(' หรือ ')
+        : 'นมโปรตีน 7-11 (+28g) หรือ ไข่ต้ม 2 ฟอง (+13g)';
 
     if (overCal > 100) {
       return {
         tone: 'over',
-        text: `กินเกินเป้า +${overCal} kcal แล้ว มื้อถัดไปเน้นผักหรือโปรตีนไขมันต่ำ เช่น อกไก่ต้ม ไข่ต้ม งดของทอดและน้ำหวาน`
+        text: `กินเกินเป้า +${overCal} kcal แล้ว มื้อถัดไปเน้นผักหรือโปรตีนไขมันต่ำ งดของทอดและน้ำหวาน`
       };
     }
 
-    if (proDeficit >= 25 && totals.calories >= targetCal * 0.55) {
+    if (proDeficit >= 25 && totals.calories >= effectiveTargetCal * 0.5) {
       return {
         tone: 'warn',
-        text: `ขาดโปรตีนอีก ${proDeficit}g แนะนำเติมโปรตีนแคลต่ำ เช่น นมโปรตีน 7-11 (+28g), อกไก่นุ่ม (+20g) หรือ ไข่ต้ม 2 ฟอง (+13g)`
+        text: `ขาดโปรตีนอีก ${proDeficit}g (เหลือ ${calLeft} kcal) แนะนำ ${pickText}`
       };
     }
 
-    if (
-      totals.calories < targetCal * 0.65 &&
-      (!isToday || hourNow >= 18)
-    ) {
+    if (totals.calories < effectiveTargetCal * 0.65 && (!isToday || hourNow >= 18)) {
       return {
         tone: 'warn',
-        text: `วันนี้กินน้อยไป ขาดอีก ${calLeft} kcal เสี่ยงเผาผลาญตก แนะนำเติมข้าวอกไก่ ไข่ต้ม 2 ฟอง หรือ นมโปรตีน + กล้วยหอม`
+        text: `วันนี้กินน้อยไป ขาดอีก ${calLeft} kcal เสี่ยงเผาผลาญตก แนะนำเติม ${pickText}`
       };
     }
 
-    if (totals.calories >= targetCal * 0.85 && proDeficit <= 15) {
+    if (totals.calories >= effectiveTargetCal * 0.85 && proDeficit <= 15) {
       return {
         tone: 'good',
-        text: 'วันนี้คุมแคลอรีและโปรตีนได้พอดีเป้าแล้ว'
+        text:
+          dayWorkoutCal > 0
+            ? `วันนี้คุมแคลและโปรตีนได้พอดีเป้า (+ออกกำลังกาย ${dayWorkoutCal} kcal)`
+            : 'วันนี้คุมแคลอรีและโปรตีนได้พอดีเป้าแล้ว'
       };
     }
 
     return null;
-  }, [meals.length, totals, targetCal, targetPro, calLeft, logDate, today]);
+  }, [meals.length, totals, effectiveTargetCal, targetPro, calLeft, logDate, today, dayWorkoutCal, myFoods]);
 
   const handleNotepadSubmit = async (e) => {
     e.preventDefault();
@@ -1390,12 +1421,15 @@ export default function DailyLogModule({ goals, myFoods = [], onRefreshShared, o
       {/* Floating Bottom Macro Summary Pill */}
       <div className="floating-macro-bar">
         <div className="floating-cal-group">
-          <CalRing pct={calPct} over={totals.calories > targetCal} />
+          <CalRing pct={calPct} over={totals.calories > effectiveTargetCal} />
           <div>
             <div className="floating-cal-main">
-              {totals.calories.toLocaleString()} / {targetCal.toLocaleString()} cals
+              {totals.calories.toLocaleString()} / {effectiveTargetCal.toLocaleString()} cals
             </div>
-            <div className="floating-cal-left">เหลือ {calLeft.toLocaleString()} cals</div>
+            <div className="floating-cal-left">
+              เหลือ {calLeft.toLocaleString()} cals
+              {dayWorkoutCal > 0 ? ` • วิ่ง ${dayWorkoutCal}` : ''}
+            </div>
           </div>
         </div>
 
