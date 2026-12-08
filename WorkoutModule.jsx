@@ -272,10 +272,74 @@ export default function WorkoutModule() {
     ((parsedPreview.avg_hr && parsedPreview.avg_hr > HR_ALERT_LIMIT) ||
       (parsedPreview.max_hr && parsedPreview.max_hr > HR_ALERT_LIMIT));
 
+  const monthlyStats = useMemo(() => {
+    const now = new Date();
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthName = now.toLocaleDateString('th-TH', { month: 'long' });
+    const inMonth = workouts.filter((w) => (w.workout_date || '').startsWith(ym));
+    const totalKm = (
+      inMonth.reduce((sum, w) => sum + Number(w.distance_m || 0), 0) / 1000
+    ).toFixed(1);
+    const totalCal = inMonth.reduce((sum, w) => sum + Number(w.calories_burned || 0), 0);
+    return { monthName, count: inMonth.length, totalKm, totalCal };
+  }, [workouts]);
+
+  const snowFlakes = useMemo(
+    () => [
+      { left: '8%', dur: '4.2s', delay: '0s', size: 5 },
+      { left: '19%', dur: '5.1s', delay: '1.1s', size: 4 },
+      { left: '31%', dur: '3.9s', delay: '0.6s', size: 6 },
+      { left: '44%', dur: '4.8s', delay: '1.8s', size: 4 },
+      { left: '57%', dur: '4.3s', delay: '0.3s', size: 5 },
+      { left: '68%', dur: '5.4s', delay: '1.4s', size: 6 },
+      { left: '79%', dur: '4.0s', delay: '0.9s', size: 4 },
+      { left: '91%', dur: '4.9s', delay: '1.6s', size: 5 }
+    ],
+    []
+  );
+
   return (
     <>
       {toastMsg && <div className="alert alert-success">{toastMsg}</div>}
       {errorMsg && <div className="alert alert-error">{errorMsg}</div>}
+
+      {/* Christmas Monthly Distance Card */}
+      <section className="card streak-hero">
+        <div className="snow-layer" aria-hidden="true">
+          {snowFlakes.map((f, idx) => (
+            <span
+              key={idx}
+              className="snowflake"
+              style={{
+                left: f.left,
+                width: f.size,
+                height: f.size,
+                animationDuration: f.dur,
+                animationDelay: f.delay
+              }}
+            />
+          ))}
+        </div>
+        <div
+          style={{
+            position: 'relative',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center'
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 14, opacity: 0.92 }}>
+              🎄 สะสมเดือน{monthlyStats.monthName}
+            </div>
+            <div className="streak-number">{monthlyStats.totalKm} km</div>
+            <div style={{ fontSize: 13, opacity: 0.88 }}>
+              {monthlyStats.count} ครั้ง • {monthlyStats.totalCal.toLocaleString()} kcal
+            </div>
+          </div>
+          <div style={{ fontSize: 40 }}>🏃‍♂️</div>
+        </div>
+      </section>
 
       {/* Upload .tcx */}
       <section className="card">

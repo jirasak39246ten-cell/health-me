@@ -548,17 +548,54 @@ textarea {
   border-color: #bfdbfe;
 }
 
-/* Streak Hero */
+/* Streak / Christmas Workout Hero */
 .streak-hero {
-  background: linear-gradient(135deg, #0f766e, #0d9488);
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #14532d 0%, #166534 62%, #991b1b 100%);
   color: #ffffff;
   border: none;
 }
 
 .streak-number {
-  font-size: 40px;
+  font-size: 38px;
   font-weight: 700;
   line-height: 1.1;
+}
+
+.snow-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.snowflake {
+  position: absolute;
+  top: -12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  animation: snowfall linear infinite;
+  will-change: transform;
+}
+
+@keyframes snowfall {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.85;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(14px, 145px, 0);
+    opacity: 0;
+  }
 }
 
 /* Stat Boxes */
