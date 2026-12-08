@@ -348,7 +348,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     setParseError('');
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 16000);
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
 
     try {
       const res = await fetch('/api/parse-food', {

@@ -58,43 +58,58 @@ export default async function handler(req, res) {
   let lastError = null;
 
   for (const model of MODEL_CANDIDATES) {
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.1
-            }
-          })
+    const thinkingVariants = model.startsWith('gemini-3')
+      ? [{ thinkingLevel: 'medium' }, { thinkingBudget: 2048 }, null]
+      : [{ thinkingBudget: 2048 }, null];
+
+    for (const thinkingConfig of thinkingVariants) {
+      try {
+        const generationConfig = {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+          ...(thinkingConfig ? { thinkingConfig } : {})
+        };
+
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig
+            })
+          }
+        );
+
+        const data = await response.json();
+        if (!response.ok) {
+          lastError = data?.error?.message || `Gemini API error (${model})`;
+          // If thinkingConfig field isn't supported, try next thinkingVariant; if model unavailable, try next model
+          if (response.status === 400 && thinkingConfig) {
+            continue;
+          }
+          if (response.status === 404 || response.status === 400 || response.status === 403) {
+            break;
+          }
+          return res.status(response.status).json({ error: lastError, detail: data });
         }
-      );
 
-      const data = await response.json();
-      if (!response.ok) {
-        lastError = data?.error?.message || `Gemini API error (${model})`;
-        // If model is deprecated/unavailable/404, try next candidate
-        if (response.status === 404 || response.status === 400 || response.status === 403) {
-          continue;
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        // Ignore thought parts (p.thought === true) and read the JSON text part
+        const textPart = [...parts].reverse().find((p) => !p.thought && typeof p.text === 'string');
+        const rawJson = textPart?.text;
+        if (!rawJson) {
+          lastError = 'AI ไม่ส่งข้อมูลกลับมา';
+          break;
         }
-        return res.status(response.status).json({ error: lastError, detail: data });
-      }
 
-      const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawJson) {
-        lastError = 'AI ไม่ส่งข้อมูลกลับมา';
-        continue;
+        const parsed = JSON.parse(rawJson);
+        const items = Array.isArray(parsed?.items) ? parsed.items : [];
+        return res.status(200).json({ items, model, thinking: Boolean(thinkingConfig) });
+      } catch (err) {
+        lastError = err.message;
       }
-
-      const parsed = JSON.parse(rawJson);
-      const items = Array.isArray(parsed?.items) ? parsed.items : [];
-      return res.status(200).json({ items, model });
-    } catch (err) {
-      lastError = err.message;
     }
   }
 
