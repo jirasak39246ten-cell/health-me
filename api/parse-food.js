@@ -1,5 +1,51 @@
 const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
 
+function extractQty(name) {
+  if (!name) return 1;
+  const cleaned = String(name).replace(/7-11/g, '');
+  const unitMatch = cleaned.match(
+    /(\d+(?:\.\d+)?)\s*(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ช้อน|ซอง|แก้ว|กระป๋อง|อัน|แผ่น|แท่ง|x|×)/i
+  );
+  if (unitMatch) return Number(unitMatch[1]) || 1;
+  const anyNum = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)/);
+  if (anyNum) return Number(anyNum[1]) || 1;
+  return 1;
+}
+
+/**
+ * Safety guard: if AI matched a my_foods item with qty > 1 (e.g. "กล้วยหอม 2 ลูก")
+ * but accidentally returned the 1-unit calories (e.g. 105 instead of 210), multiply it.
+ */
+function fixMyFoodsScaling(items, myFoods) {
+  if (!Array.isArray(items) || !Array.isArray(myFoods) || myFoods.length === 0) {
+    return items;
+  }
+  return items.map((item) => {
+    const name = String(item.food_name || '').trim();
+    const qty = extractQty(name);
+    if (!qty || qty === 1) return item;
+
+    const matched = myFoods.find((f) =>
+      name.toLowerCase().includes(String(f.food_name || '').trim().toLowerCase())
+    );
+    if (!matched || !matched.calories) return item;
+
+    const returnedCal = Number(item.calories || 0);
+    const singleCal = Number(matched.calories);
+    // If returned calories is suspiciously close to 1-unit calories, scale by qty!
+    if (Math.abs(returnedCal - singleCal) <= Math.max(15, singleCal * 0.12)) {
+      return {
+        ...item,
+        calories: Math.round(singleCal * qty),
+        protein_g: Number((Number(matched.protein_g || 0) * qty).toFixed(1)),
+        carbs_g: Number((Number(matched.carbs_g || 0) * qty).toFixed(1)),
+        fat_g: Number((Number(matched.fat_g || 0) * qty).toFixed(1))
+      };
+    }
+    return item;
+  });
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -105,7 +151,8 @@ export default async function handler(req, res) {
         }
 
         const parsed = JSON.parse(rawJson);
-        const items = Array.isArray(parsed?.items) ? parsed.items : [];
+        const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+        const items = fixMyFoodsScaling(rawItems, myFoods);
         return res.status(200).json({ items, model, thinking: Boolean(thinkingConfig) });
       } catch (err) {
         lastError = err.message;

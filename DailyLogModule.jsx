@@ -379,6 +379,8 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       if (error) throw error;
 
       setFoodText('');
+      setManualOpen(false);
+      setParseError('');
       fetchDayData();
     } catch (err) {
       const msg =
@@ -443,6 +445,8 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       return;
     }
     setFoodText('');
+    setManualOpen(false);
+    setParseError('');
     showToast(`+ ${finalName}`);
     fetchDayData();
   };
