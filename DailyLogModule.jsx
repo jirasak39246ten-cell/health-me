@@ -19,10 +19,14 @@ function calcIfDuration(startStr, endStr) {
   return `${h} ชม.${m > 0 ? ` ${m} นาที` : ''}`;
 }
 
-function getShortDayName(dateStr) {
+function getThaiDayName(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
   return dt.toLocaleDateString('th-TH', { weekday: 'long' });
+}
+
+function getShortThaiDay(dateStr) {
+  return getThaiDayName(dateStr).replace(/^วัน/, '');
 }
 
 function CalRing({ pct, over }) {
@@ -443,15 +447,10 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
 
         <div className="mist-header">
           <div>
-            <h2 className="notepad-day">
-              {logDate === today
-                ? 'วันนี้'
-                : logDate === yesterday
-                  ? 'เมื่อวาน'
-                  : getShortDayName(logDate)}
-            </h2>
+            <h2 className="notepad-day">{getThaiDayName(logDate)}</h2>
             <div className="notepad-cals-sub">
               {totals.calories.toLocaleString()} cals • {formatThaiDate(logDate)}
+              {logDate === today ? ' (วันนี้)' : ''}
             </div>
           </div>
         </div>
@@ -463,21 +462,21 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
             className="pill-tab"
             onClick={() => setLogDate(shiftDateString(logDate, -1))}
           >
-            ◀ วันก่อน
+            ◀ {getShortThaiDay(shiftDateString(logDate, -1))}
           </button>
           <button
             type="button"
             className={`pill-tab ${logDate === yesterday ? 'active' : ''}`}
             onClick={() => setLogDate(yesterday)}
           >
-            เมื่อวาน
+            {getShortThaiDay(yesterday)}
           </button>
           <button
             type="button"
             className={`pill-tab ${logDate === today ? 'active' : ''}`}
             onClick={() => setLogDate(today)}
           >
-            วันนี้
+            {getShortThaiDay(today)} (วันนี้)
           </button>
           <input
             type="date"
