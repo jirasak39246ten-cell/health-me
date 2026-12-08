@@ -58,7 +58,16 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   const [meals, setMeals] = useState([]);
   const [loadingDay, setLoadingDay] = useState(false);
 
-  // MIST-style inline input & focus state for suggestion bar
+  // Mini Calendar Popup state
+  const [calOpen, setCalOpen] = useState(false);
+  const [calMonth, setCalMonth] = useState(() => {
+    const [y, m] = today.split('-').map(Number);
+    return { year: y, month: m - 1 };
+  });
+  const [loggedDatesInMonth, setLoggedDatesInMonth] = useState(() => new Set());
+  const dayStripRef = useRef(null);
+
+  // Notepad inline input & focus state for suggestion bar
   const [foodText, setFoodText] = useState('');
   const [inputFocused, setInputFocused] = useState(false);
   const [parsing, setParsing] = useState(false);
@@ -97,6 +106,34 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(''), 2600);
   };
+
+  // Load dates that have meals in the currently viewed calendar month
+  const fetchMonthMealDots = useCallback(async () => {
+    if (!calOpen || !isSupabaseConfigured || !supabase) return;
+    const startStr = `${calMonth.year}-${String(calMonth.month + 1).padStart(2, '0')}-01`;
+    const lastDay = new Date(calMonth.year, calMonth.month + 1, 0).getDate();
+    const endStr = `${calMonth.year}-${String(calMonth.month + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    const { data } = await supabase
+      .from('meals')
+      .select('log_date')
+      .gte('log_date', startStr)
+      .lte('log_date', endStr);
+    if (data) {
+      setLoggedDatesInMonth(new Set(data.map((r) => r.log_date)));
+    }
+  }, [calOpen, calMonth]);
+
+  useEffect(() => {
+    fetchMonthMealDots();
+  }, [fetchMonthMealDots]);
+
+  // Keep active day pill centered in the horizontal iPhone strip
+  useEffect(() => {
+    const activeBtn = dayStripRef.current?.querySelector('.iphone-day-pill.active');
+    if (activeBtn) {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [logDate]);
 
   const fetchDayData = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -396,9 +433,34 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   };
 
   const ifDuration = calcIfDuration(healthForm.fasting_start, healthForm.fasting_end);
-  const yesterday = shiftDateString(today, -1);
   const showSuggestBar =
     myFoods.length > 0 && (inputFocused || foodText.trim().length > 0);
+
+  // Recent 4 days window (3 days back + today) for the iPhone-style horizontal strip
+  const recentDays = useMemo(() => {
+    const list = [-3, -2, -1, 0].map((offset) => shiftDateString(today, offset));
+    if (!list.includes(logDate)) {
+      return [logDate, ...list];
+    }
+    return list;
+  }, [today, logDate]);
+
+  const calendarCells = useMemo(() => {
+    const firstWeekday = new Date(calMonth.year, calMonth.month, 1).getDay();
+    const totalDays = new Date(calMonth.year, calMonth.month + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < firstWeekday; i += 1) cells.push(null);
+    for (let d = 1; d <= totalDays; d += 1) {
+      const dateStr = `${calMonth.year}-${String(calMonth.month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({ day: d, dateStr });
+    }
+    return cells;
+  }, [calMonth]);
+
+  const calMonthLabel = new Date(calMonth.year, calMonth.month, 1).toLocaleDateString('th-TH', {
+    month: 'long',
+    year: 'numeric'
+  });
 
   return (
     <>
@@ -455,44 +517,36 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
           </div>
         </div>
 
-        {/* Pill Day Switcher */}
-        <div className="pill-switcher">
+        {/* iPhone-style Frosted Glass Horizontal Day Strip + All Calendar Trigger */}
+        <div className="iphone-day-bar">
+          <div className="iphone-day-strip" ref={dayStripRef}>
+            {recentDays.map((d) => {
+              const dayNum = Number(d.split('-')[2]);
+              const isToday = d === today;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  className={`iphone-day-pill ${logDate === d ? 'active' : ''}`}
+                  onClick={() => setLogDate(d)}
+                >
+                  {getShortThaiDay(d)} {dayNum}
+                  {isToday ? ' (วันนี้)' : ''}
+                </button>
+              );
+            })}
+          </div>
           <button
             type="button"
-            className="pill-tab"
-            onClick={() => setLogDate(shiftDateString(logDate, -1))}
-          >
-            ◀ {getShortThaiDay(shiftDateString(logDate, -1))}
-          </button>
-          <button
-            type="button"
-            className={`pill-tab ${logDate === yesterday ? 'active' : ''}`}
-            onClick={() => setLogDate(yesterday)}
-          >
-            {getShortThaiDay(yesterday)}
-          </button>
-          <button
-            type="button"
-            className={`pill-tab ${logDate === today ? 'active' : ''}`}
-            onClick={() => setLogDate(today)}
-          >
-            {getShortThaiDay(today)} (วันนี้)
-          </button>
-          <input
-            type="date"
-            aria-label="เลือกวันที่"
-            value={logDate}
-            onChange={(e) => e.target.value && setLogDate(e.target.value)}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              fontSize: 12,
-              fontWeight: 600,
-              color: 'var(--text-muted)',
-              maxWidth: 108,
-              cursor: 'pointer'
+            className="iphone-cal-trigger"
+            onClick={() => {
+              const [y, m] = logDate.split('-').map(Number);
+              setCalMonth({ year: y, month: m - 1 });
+              setCalOpen(true);
             }}
-          />
+          >
+            📅 ทั้งหมด
+          </button>
         </div>
 
         {/* Optional Weight & IF Inline Drawer */}
@@ -868,6 +922,92 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
               </button>
             </React.Fragment>
           ))}
+        </div>
+      )}
+
+      {/* Mini Calendar Popup Modal */}
+      {calOpen && (
+        <div className="cal-modal-backdrop" onClick={() => setCalOpen(false)}>
+          <div className="cal-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  setCalMonth((prev) =>
+                    prev.month === 0
+                      ? { year: prev.year - 1, month: 11 }
+                      : { year: prev.year, month: prev.month - 1 }
+                  )
+                }
+              >
+                ◀
+              </button>
+              <strong style={{ fontSize: 16 }}>{calMonthLabel}</strong>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  setCalMonth((prev) =>
+                    prev.month === 11
+                      ? { year: prev.year + 1, month: 0 }
+                      : { year: prev.year, month: prev.month + 1 }
+                  )
+                }
+              >
+                ▶
+              </button>
+            </div>
+
+            <div className="cal-grid" style={{ marginBottom: 6 }}>
+              {['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'].map((w) => (
+                <div key={w} className="cal-weekday">
+                  {w}
+                </div>
+              ))}
+              {calendarCells.map((cell, idx) =>
+                cell ? (
+                  <button
+                    key={cell.dateStr}
+                    type="button"
+                    className={`cal-day-btn ${cell.dateStr === today ? 'today' : ''} ${
+                      cell.dateStr === logDate ? 'selected' : ''
+                    }`}
+                    onClick={() => {
+                      setLogDate(cell.dateStr);
+                      setCalOpen(false);
+                    }}
+                  >
+                    <span>{cell.day}</span>
+                    {loggedDatesInMonth.has(cell.dateStr) && <span className="cal-day-dot" />}
+                  </button>
+                ) : (
+                  <div key={`empty-${idx}`} />
+                )
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setLogDate(today);
+                  setCalOpen(false);
+                }}
+              >
+                กลับวันนี้
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setCalOpen(false)}
+              >
+                ปิด
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

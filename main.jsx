@@ -108,7 +108,11 @@ function App() {
 
   const handleTouchStart = (e) => {
     const target = e.target;
-    if (target.closest('.chart-wrap, .mist-suggest-bar, input, textarea, select')) {
+    if (
+      target.closest(
+        '.chart-wrap, .mist-suggest-bar, .iphone-day-strip, input, textarea, select'
+      )
+    ) {
       touchStartRef.current = null;
       return;
     }
