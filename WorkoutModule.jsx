@@ -284,6 +284,47 @@ export default function WorkoutModule() {
     return { monthName, count: inMonth.length, totalKm, totalCal };
   }, [workouts]);
 
+  // Concurrent Training & Interference Effect check (last 7 days)
+  const weeklyCoach = useMemo(() => {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - 6);
+    const cutoffStr = getLocalDateString(cutoff);
+    const recent = workouts.filter((w) => (w.workout_date || '') >= cutoffStr);
+
+    const cardioDates = new Set();
+    const strengthDates = new Set();
+    let cardioCount = 0;
+    let strengthCount = 0;
+
+    recent.forEach((w) => {
+      const type = (w.activity_type || '').toLowerCase();
+      if (type.includes('strength') || type.includes('weight')) {
+        strengthCount += 1;
+        strengthDates.add(w.workout_date);
+      } else {
+        cardioCount += 1;
+        cardioDates.add(w.workout_date);
+      }
+    });
+
+    const sameDayConflict = Array.from(strengthDates).some((d) => cardioDates.has(d));
+
+    let advice = 'เริ่มบันทึกคาร์ดิโอและเวทแยกวันเพื่อลดไขมันและรักษากล้ามเนื้อ';
+    let tone = 'info';
+    if (sameDayConflict) {
+      advice = 'พบเวทและคาร์ดิโอวันเดียวกัน แนะนำแยกวันเพื่อลดการหักล้างกล้ามเนื้อ';
+      tone = 'warn';
+    } else if (cardioCount > 0 && strengthCount === 0) {
+      advice = 'สัปดาห์นี้มีแต่คาร์ดิโอ แนะนำเสริมเวท 2 วันเพื่อรักษากล้ามเนื้อ';
+      tone = 'info';
+    } else if (cardioCount > 0 && strengthCount > 0) {
+      advice = 'ตารางฝึกสมดุลดี เวทและคาร์ดิโอแยกวันกันช่วยลดไขมันโดยไม่เสียกล้ามเนื้อ';
+      tone = 'success';
+    }
+
+    return { cardioCount, strengthCount, advice, tone };
+  }, [workouts]);
+
   const snowFlakes = useMemo(
     () => [
       { left: '8%', dur: '4.2s', delay: '0s', size: 5 },
@@ -338,6 +379,20 @@ export default function WorkoutModule() {
             </div>
           </div>
           <div style={{ fontSize: 40 }}>🏃‍♂️</div>
+        </div>
+      </section>
+
+      {/* Concurrent Training 7-Day Insight */}
+      <section className="card" style={{ padding: '12px 14px' }}>
+        <div className="card-header" style={{ marginBottom: 8 }}>
+          <strong style={{ fontSize: 15 }}>วิเคราะห์การฝึก 7 วัน</strong>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <span className="pill">คาร์ดิโอ {weeklyCoach.cardioCount}</span>
+            <span className="pill">เวท {weeklyCoach.strengthCount}</span>
+          </div>
+        </div>
+        <div className={`alert alert-${weeklyCoach.tone}`} style={{ padding: '8px 12px' }}>
+          {weeklyCoach.advice}
         </div>
       </section>
 
