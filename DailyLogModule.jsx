@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
@@ -54,12 +54,14 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
   const [meals, setMeals] = useState([]);
   const [loadingDay, setLoadingDay] = useState(false);
 
-  // Notepad inline input
+  // MIST-style inline input & focus state for suggestion bar
   const [foodText, setFoodText] = useState('');
+  const [inputFocused, setInputFocused] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState('');
+  const inputRef = useRef(null);
 
-  // Manual entry modal/drawer
+  // Manual entry drawer
   const [manualOpen, setManualOpen] = useState(false);
   const [manualForm, setManualForm] = useState({
     food_name: '',
@@ -73,7 +75,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
   const [expandedMealId, setExpandedMealId] = useState(null);
   const [editMealForm, setEditMealForm] = useState({});
 
-  // Health log (Weight / IF / Water)
+  // Weight / IF drawer
   const [healthOpen, setHealthOpen] = useState(false);
   const [healthForm, setHealthForm] = useState({
     weight_morning_kg: '',
@@ -89,7 +91,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
 
   const showToast = (msg) => {
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(''), 2800);
+    setTimeout(() => setStatusMsg(''), 2600);
   };
 
   const fetchDayData = useCallback(async () => {
@@ -174,11 +176,16 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
     );
   }, [meals]);
 
+  const filteredSuggestions = useMemo(() => {
+    const q = foodText.trim().toLowerCase();
+    if (!q) return myFoods;
+    return myFoods.filter((f) => f.food_name.toLowerCase().includes(q));
+  }, [foodText, myFoods]);
+
   const targetCal = Number(goals.target_calories || 1800);
   const calPct = Math.round((totals.calories / targetCal) * 100);
   const calLeft = Math.max(0, targetCal - totals.calories);
 
-  // Type food & press Enter -> AI parses & saves directly into the notepad list!
   const handleNotepadSubmit = async (e) => {
     e.preventDefault();
     const raw = foodText.trim();
@@ -277,9 +284,10 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
       is_edited: false
     });
     if (error) {
-      setParseError(`Quick Add ไม่สำเร็จ: ${error.message}`);
+      setParseError(`เพิ่มไม่สำเร็จ: ${error.message}`);
       return;
     }
+    setFoodText('');
     showToast(`+ ${food.food_name}`);
     fetchDayData();
   };
@@ -374,9 +382,10 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
         .from('health_logs')
         .upsert(payload, { onConflict: 'log_date' });
       if (error) throw error;
+      setHealthOpen(false);
       showToast('บันทึกน้ำหนัก & IF เรียบร้อย');
     } catch (err) {
-      setParseError(`บันทึก health_logs ไม่สำเร็จ: ${err.message}`);
+      setParseError(`บันทึกไม่สำเร็จ: ${err.message}`);
     } finally {
       setSavingHealth(false);
     }
@@ -384,14 +393,16 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
 
   const ifDuration = calcIfDuration(healthForm.fasting_start, healthForm.fasting_end);
   const yesterday = shiftDateString(today, -1);
+  const showSuggestBar =
+    myFoods.length > 0 && (inputFocused || foodText.trim().length > 0);
 
   return (
     <>
       {statusMsg && <div className="alert alert-success">{statusMsg}</div>}
 
-      {/* Minimalist Notepad Card */}
-      <section className="notepad-card">
-        <div className="notepad-top">
+      {/* MIST-Style Clean Notepad Surface */}
+      <section className="mist-container">
+        <div className="mist-header">
           <div>
             <h2 className="notepad-day">
               {logDate === today
@@ -406,22 +417,30 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
           </div>
 
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {logDate !== today && (
-              <button
-                type="button"
-                className="btn btn-soft btn-sm"
-                onClick={() => setLogDate(today)}
-              >
-                วันนี้
-              </button>
-            )}
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setManualOpen((v) => !v)}
+              className={`mist-icon-btn ${healthOpen ? 'active' : ''}`}
+              onClick={() => {
+                setHealthOpen((v) => !v);
+                setManualOpen(false);
+              }}
+              title="น้ำหนัก & IF"
+            >
+              ⚖️{' '}
+              {healthForm.weight_morning_kg
+                ? `${healthForm.weight_morning_kg}kg`
+                : 'IF'}
+            </button>
+            <button
+              type="button"
+              className={`mist-icon-btn ${manualOpen ? 'active' : ''}`}
+              onClick={() => {
+                setManualOpen((v) => !v);
+                setHealthOpen(false);
+              }}
               title="กรอกเลขเอง"
             >
-              {manualOpen ? 'ปิด' : '+ กรอกเอง'}
+              {manualOpen ? '✕' : '+ กรอกเอง'}
             </button>
           </div>
         </div>
@@ -460,11 +479,213 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
               fontSize: 12,
               fontWeight: 600,
               color: 'var(--text-muted)',
-              maxWidth: 112,
+              maxWidth: 108,
               cursor: 'pointer'
             }}
           />
         </div>
+
+        {/* Optional Weight & IF Inline Drawer */}
+        {healthOpen && (
+          <form
+            onSubmit={handleSaveHealthLog}
+            style={{
+              background: 'var(--surface-soft)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-md)',
+              padding: 12,
+              marginBottom: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 15 }}>⚖️ น้ำหนัก & ช่วงเวลา IF</strong>
+              {ifDuration && <span className="pill green">IF {ifDuration}</span>}
+            </div>
+            <div className="grid-2">
+              <div>
+                <label className="field-label">น้ำหนักเช้า (kg)</label>
+                <input
+                  type="number"
+                  step="0.05"
+                  className="input"
+                  placeholder="93.4"
+                  value={healthForm.weight_morning_kg}
+                  onChange={(e) =>
+                    setHealthForm({ ...healthForm, weight_morning_kg: e.target.value })
+                  }
+                />
+              </div>
+              <div>
+                <label className="field-label">น้ำหนักเย็น (kg)</label>
+                <input
+                  type="number"
+                  step="0.05"
+                  className="input"
+                  placeholder="94.1"
+                  value={healthForm.weight_evening_kg}
+                  onChange={(e) =>
+                    setHealthForm({ ...healthForm, weight_evening_kg: e.target.value })
+                  }
+                />
+              </div>
+            </div>
+            <div className="grid-2">
+              <div>
+                <label className="field-label">เริ่มอด (IF Start)</label>
+                <input
+                  type="time"
+                  className="input"
+                  value={healthForm.fasting_start}
+                  onChange={(e) =>
+                    setHealthForm({ ...healthForm, fasting_start: e.target.value })
+                  }
+                />
+              </div>
+              <div>
+                <label className="field-label">มื้อแรก (IF End)</label>
+                <input
+                  type="time"
+                  className="input"
+                  value={healthForm.fasting_end}
+                  onChange={(e) =>
+                    setHealthForm({ ...healthForm, fasting_end: e.target.value })
+                  }
+                />
+              </div>
+            </div>
+            <div className="grid-2" style={{ alignItems: 'end' }}>
+              <div>
+                <label className="field-label">น้ำดื่ม (ลิตร)</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setHealthForm((f) => ({
+                        ...f,
+                        water_liters: Math.max(0, (Number(f.water_liters) || 0) - 0.5).toFixed(1)
+                      }))
+                    }
+                  >
+                    -0.5
+                  </button>
+                  <input
+                    type="number"
+                    step="0.1"
+                    className="input"
+                    value={healthForm.water_liters}
+                    onChange={(e) =>
+                      setHealthForm({ ...healthForm, water_liters: e.target.value })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setHealthForm((f) => ({
+                        ...f,
+                        water_liters: ((Number(f.water_liters) || 0) + 0.5).toFixed(1)
+                      }))
+                    }
+                  >
+                    +0.5
+                  </button>
+                </div>
+              </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  minHeight: 44,
+                  padding: '0 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface)',
+                  cursor: 'pointer'
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={healthForm.alcohol_free}
+                  onChange={(e) =>
+                    setHealthForm({ ...healthForm, alcohol_free: e.target.checked })
+                  }
+                />
+                <span style={{ fontWeight: 600, fontSize: 14 }}>งดแอลกอฮอล์</span>
+              </label>
+            </div>
+            <button type="submit" className="btn btn-primary btn-block" disabled={savingHealth}>
+              {savingHealth ? 'กำลังบันทึก...' : '💾 บันทึกน้ำหนัก & IF'}
+            </button>
+          </form>
+        )}
+
+        {/* Optional Manual Entry Drawer */}
+        {manualOpen && (
+          <form
+            onSubmit={handleManualAdd}
+            style={{
+              background: 'var(--surface-soft)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-md)',
+              padding: 12,
+              marginBottom: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8
+            }}
+          >
+            <strong style={{ fontSize: 15 }}>กรอกรายการอาหารเอง</strong>
+            <input
+              className="input"
+              placeholder="ชื่ออาหาร เช่น ข้าวไข่เจียว"
+              value={manualForm.food_name}
+              onChange={(e) => setManualForm({ ...manualForm, food_name: e.target.value })}
+              required
+            />
+            <div className="grid-4">
+              <input
+                type="number"
+                className="input"
+                placeholder="kcal"
+                value={manualForm.calories}
+                onChange={(e) => setManualForm({ ...manualForm, calories: e.target.value })}
+                required
+              />
+              <input
+                type="number"
+                step="0.1"
+                className="input"
+                placeholder="โปรตีน g"
+                value={manualForm.protein_g}
+                onChange={(e) => setManualForm({ ...manualForm, protein_g: e.target.value })}
+              />
+              <input
+                type="number"
+                step="0.1"
+                className="input"
+                placeholder="คาร์บ g"
+                value={manualForm.carbs_g}
+                onChange={(e) => setManualForm({ ...manualForm, carbs_g: e.target.value })}
+              />
+              <input
+                type="number"
+                step="0.1"
+                className="input"
+                placeholder="ไขมัน g"
+                value={manualForm.fat_g}
+                onChange={(e) => setManualForm({ ...manualForm, fat_g: e.target.value })}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary btn-block">
+              + เพิ่มรายการนี้
+            </button>
+          </form>
+        )}
 
         {/* Food Lines */}
         <div className="notepad-lines">
@@ -584,13 +805,16 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
             );
           })}
 
-          {/* Inline "Write a food..." input */}
+          {/* Open "Write a food..." line */}
           <form onSubmit={handleNotepadSubmit} className="notepad-input-row">
             <input
+              ref={inputRef}
               type="text"
               className="notepad-input"
-              placeholder={parsing ? 'กำลังคำนวณแคลอรี...' : 'พิมพ์รายการอาหาร... (กด Enter)'}
+              placeholder={parsing ? 'กำลังคำนวณแคลอรี...' : 'พิมพ์รายการอาหาร...'}
               value={foodText}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setTimeout(() => setInputFocused(false), 180)}
               onChange={(e) => setFoodText(e.target.value)}
               disabled={parsing}
             />
@@ -600,7 +824,7 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
                 className="btn btn-primary btn-sm"
                 disabled={parsing}
               >
-                {parsing ? '...' : '✨ เพิ่ม'}
+                {parsing ? '...' : 'เพิ่ม'}
               </button>
             )}
           </form>
@@ -611,242 +835,31 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared }) {
             {parseError}
           </div>
         )}
-
-        {/* Manual fallback form */}
-        {manualOpen && (
-          <form onSubmit={handleManualAdd} style={{ marginTop: 10 }}>
-            <div className="divider" />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <input
-                className="input"
-                placeholder="ชื่ออาหาร เช่น ข้าวไข่เจียว"
-                value={manualForm.food_name}
-                onChange={(e) => setManualForm({ ...manualForm, food_name: e.target.value })}
-                required
-              />
-              <div className="grid-4">
-                <input
-                  type="number"
-                  className="input"
-                  placeholder="kcal"
-                  value={manualForm.calories}
-                  onChange={(e) => setManualForm({ ...manualForm, calories: e.target.value })}
-                  required
-                />
-                <input
-                  type="number"
-                  step="0.1"
-                  className="input"
-                  placeholder="โปรตีน g"
-                  value={manualForm.protein_g}
-                  onChange={(e) => setManualForm({ ...manualForm, protein_g: e.target.value })}
-                />
-                <input
-                  type="number"
-                  step="0.1"
-                  className="input"
-                  placeholder="คาร์บ g"
-                  value={manualForm.carbs_g}
-                  onChange={(e) => setManualForm({ ...manualForm, carbs_g: e.target.value })}
-                />
-                <input
-                  type="number"
-                  step="0.1"
-                  className="input"
-                  placeholder="ไขมัน g"
-                  value={manualForm.fat_g}
-                  onChange={(e) => setManualForm({ ...manualForm, fat_g: e.target.value })}
-                />
-              </div>
-              <button type="submit" className="btn btn-soft btn-block">
-                + เพิ่มรายการนี้
-              </button>
-            </div>
-          </form>
-        )}
       </section>
 
-      {/* Quick Add Chips */}
-      {myFoods.length > 0 && (
-        <section className="card" style={{ padding: '12px 14px' }}>
-          <div className="chip-scroll">
-            {myFoods.map((food) => (
+      {/* MIST-Style Floating Suggestion Bar (appears while typing/focused) */}
+      {showSuggestBar && filteredSuggestions.length > 0 && (
+        <div className="mist-suggest-bar" role="listbox" aria-label="เมนูประจำแนะนำ">
+          {filteredSuggestions.map((food, idx) => (
+            <React.Fragment key={food.id}>
+              {idx > 0 && <span className="mist-suggest-sep" />}
               <button
-                key={food.id}
                 type="button"
-                className="quick-chip"
-                onClick={() => handleQuickAdd(food)}
-              >
-                <span>+ {food.food_name}</span>
-                <span className="quick-chip-kcal">{food.calories}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Collapsible Weight, IF & Water */}
-      <section className="card" style={{ padding: '14px 16px' }}>
-        <button
-          type="button"
-          onClick={() => setHealthOpen((v) => !v)}
-          style={{
-            width: '100%',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            background: 'transparent',
-            border: 'none',
-            padding: 0,
-            cursor: 'pointer',
-            color: 'var(--text)'
-          }}
-        >
-          <span className="card-title">
-            ⚖️ น้ำหนัก & IF{' '}
-            {healthForm.weight_morning_kg ? `(${healthForm.weight_morning_kg} kg)` : ''}
-          </span>
-          <span className="muted" style={{ fontSize: 13 }}>
-            {ifDuration ? `IF ${ifDuration} • ` : ''}
-            {healthOpen ? 'ซ่อน ▲' : 'แตะเพื่อกรอก ▼'}
-          </span>
-        </button>
-
-        {healthOpen && (
-          <form
-            onSubmit={handleSaveHealthLog}
-            style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}
-          >
-            <div className="grid-2">
-              <div>
-                <label className="field-label">น้ำหนักเช้า (kg)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="input"
-                  placeholder="เช่น 93.4"
-                  value={healthForm.weight_morning_kg}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, weight_morning_kg: e.target.value })
-                  }
-                />
-              </div>
-              <div>
-                <label className="field-label">น้ำหนักเย็น (kg)</label>
-                <input
-                  type="number"
-                  step="0.05"
-                  className="input"
-                  placeholder="เช่น 94.1"
-                  value={healthForm.weight_evening_kg}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, weight_evening_kg: e.target.value })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="grid-2">
-              <div>
-                <label className="field-label">เริ่มอด (Fasting Start)</label>
-                <input
-                  type="time"
-                  className="input"
-                  value={healthForm.fasting_start}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, fasting_start: e.target.value })
-                  }
-                />
-              </div>
-              <div>
-                <label className="field-label">มื้อแรก (Fasting End)</label>
-                <input
-                  type="time"
-                  className="input"
-                  value={healthForm.fasting_end}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, fasting_end: e.target.value })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="grid-2" style={{ alignItems: 'end' }}>
-              <div>
-                <label className="field-label">น้ำดื่ม (ลิตร)</label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      setHealthForm((f) => ({
-                        ...f,
-                        water_liters: Math.max(0, (Number(f.water_liters) || 0) - 0.5).toFixed(1)
-                      }))
-                    }
-                  >
-                    -0.5
-                  </button>
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="input"
-                    value={healthForm.water_liters}
-                    onChange={(e) =>
-                      setHealthForm({ ...healthForm, water_liters: e.target.value })
-                    }
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      setHealthForm((f) => ({
-                        ...f,
-                        water_liters: ((Number(f.water_liters) || 0) + 0.5).toFixed(1)
-                      }))
-                    }
-                  >
-                    +0.5
-                  </button>
-                </div>
-              </div>
-
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  minHeight: 44,
-                  padding: '0 10px',
-                  borderRadius: 'var(--radius-sm)',
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer'
+                className="mist-suggest-item"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleQuickAdd(food);
                 }}
               >
-                <input
-                  type="checkbox"
-                  checked={healthForm.alcohol_free}
-                  onChange={(e) =>
-                    setHealthForm({ ...healthForm, alcohol_free: e.target.checked })
-                  }
-                />
-                <span style={{ fontWeight: 600 }}>งดแอลกอฮอล์วันนี้</span>
-              </label>
-            </div>
-
-            <input
-              className="input"
-              placeholder="โน้ตเพิ่มเติม (เช่น หลับดี ไม่หิวดึก)"
-              value={healthForm.note}
-              onChange={(e) => setHealthForm({ ...healthForm, note: e.target.value })}
-            />
-
-            <button type="submit" className="btn btn-primary btn-block" disabled={savingHealth}>
-              {savingHealth ? 'กำลังบันทึก...' : '💾 บันทึกน้ำหนัก & IF'}
-            </button>
-          </form>
-        )}
-      </section>
+                <span>{food.food_name}</span>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {food.calories}
+                </span>
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
 
       {/* Floating Bottom Macro Summary Pill */}
       <div className="floating-macro-bar">
