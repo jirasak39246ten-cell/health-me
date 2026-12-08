@@ -29,6 +29,40 @@ function getShortThaiDay(dateStr) {
   return getThaiDayName(dateStr).replace(/^วัน/, '');
 }
 
+/**
+ * Extract quantity number from food name (ignores brand names like "7-11" or "350ml").
+ * Examples: "กล้วยหอม 2 ลูก" -> 2, "ไข่ต้ม 3 ฟอง" -> 3, "อกไก่ 150 กรัม" -> 150, "กล้วยหอม" -> 1
+ */
+function extractFoodQty(name) {
+  if (!name) return 1;
+  // Remove "7-11" so "7" or "11" isn't treated as quantity
+  const cleaned = String(name).replace(/7-11/g, '');
+  // Match number followed by Thai/common unit or standalone number
+  const unitMatch = cleaned.match(
+    /(\d+(?:\.\d+)?)\s*(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ช้อน|ซอง|แก้ว|กระป๋อง|อัน|แผ่น|แท่ง|กรัม|ก\.|g|ml|มล\.|กก\.|kg|x|×)/i
+  );
+  if (unitMatch) return Number(unitMatch[1]) || 1;
+  const anyNum = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)/);
+  if (anyNum) return Number(anyNum[1]) || 1;
+  return 1;
+}
+
+function replaceFoodQty(name, newQty) {
+  if (!name) return name;
+  const qtyStr = Number.isInteger(newQty) ? String(newQty) : String(Number(newQty.toFixed(1)));
+  const safe = String(name).replace(/7-11/g, '__SEVEN__');
+  const unitRegex =
+    /(\d+(?:\.\d+)?)(\s*(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ช้อน|ซอง|แก้ว|กระป๋อง|อัน|แผ่น|แท่ง|กรัม|ก\.|g|ml|มล\.|กก\.|kg|x|×))/i;
+  if (unitRegex.test(safe)) {
+    return safe.replace(unitRegex, `${qtyStr}$2`).replace(/__SEVEN__/g, '7-11');
+  }
+  const numRegex = /(^|\s)(\d+(?:\.\d+)?)(\s|$)/;
+  if (numRegex.test(safe)) {
+    return safe.replace(numRegex, `$1${qtyStr}$3`).replace(/__SEVEN__/g, '7-11');
+  }
+  return `${name.trim()} ${qtyStr}`;
+}
+
 function CalRing({ pct, over }) {
   const r = 13;
   const c = 2 * Math.PI * r;
@@ -85,9 +119,10 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
     fat_g: ''
   });
 
-  // Expanded/editing meal row
+  // Expanded/editing meal row (with baseline for auto quantity scaling)
   const [expandedMealId, setExpandedMealId] = useState(null);
   const [editMealForm, setEditMealForm] = useState({});
+  const editBaseRef = useRef(null);
 
   // Weight / IF drawer
   const [healthOpen, setHealthOpen] = useState(false);
@@ -238,10 +273,20 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
   }, [meals]);
 
   const filteredSuggestions = useMemo(() => {
-    const q = foodText.trim().toLowerCase();
+    const q = foodText
+      .replace(/7-11/g, '__SEVEN__')
+      .replace(/\d+(?:\.\d+)?/g, '')
+      .replace(/__SEVEN__/g, '7-11')
+      .trim()
+      .toLowerCase();
     if (!q) return myFoods;
     return myFoods.filter((f) => f.food_name.toLowerCase().includes(q));
   }, [foodText, myFoods]);
+
+  const typedQty = useMemo(() => {
+    const q = extractFoodQty(foodText);
+    return q > 0 ? q : 1;
+  }, [foodText]);
 
   const targetCal = Number(goals.target_calories || 1800);
   const targetPro = Number(goals.target_protein_g || 120);
@@ -376,15 +421,21 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
 
   const handleQuickAdd = async (food) => {
     if (!supabase) return;
+    const mult = typedQty || 1;
+    const baseQty = extractFoodQty(food.food_name);
+    const ratio = mult / (baseQty || 1);
+    const finalName =
+      mult !== 1 ? replaceFoodQty(food.food_name, mult) : food.food_name;
+
     const { error } = await supabase.from('meals').insert({
       log_date: logDate,
       meal_type: 'general',
-      raw_text: food.food_name,
-      food_name: food.food_name,
-      calories: food.calories,
-      protein_g: food.protein_g,
-      carbs_g: food.carbs_g,
-      fat_g: food.fat_g,
+      raw_text: finalName,
+      food_name: finalName,
+      calories: Math.round(Number(food.calories || 0) * ratio),
+      protein_g: Number((Number(food.protein_g || 0) * ratio).toFixed(1)),
+      carbs_g: Number((Number(food.carbs_g || 0) * ratio).toFixed(1)),
+      fat_g: Number((Number(food.fat_g || 0) * ratio).toFixed(1)),
       is_edited: false
     });
     if (error) {
@@ -392,16 +443,25 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       return;
     }
     setFoodText('');
-    showToast(`+ ${food.food_name}`);
+    showToast(`+ ${finalName}`);
     fetchDayData();
   };
 
   const toggleExpandMeal = (meal) => {
     if (expandedMealId === meal.id) {
       setExpandedMealId(null);
+      editBaseRef.current = null;
       return;
     }
     setExpandedMealId(meal.id);
+    const baseQty = extractFoodQty(meal.food_name);
+    editBaseRef.current = {
+      qty: baseQty,
+      calories: Number(meal.calories || 0),
+      protein_g: Number(meal.protein_g || 0),
+      carbs_g: Number(meal.carbs_g || 0),
+      fat_g: Number(meal.fat_g || 0)
+    };
     setEditMealForm({
       food_name: meal.food_name,
       calories: meal.calories,
@@ -409,6 +469,39 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
       carbs_g: meal.carbs_g,
       fat_g: meal.fat_g
     });
+  };
+
+  const applyScaledMealQty = (newName, newQty) => {
+    const base = editBaseRef.current;
+    if (!base || !base.qty || !newQty || newQty <= 0) {
+      setEditMealForm((prev) => ({ ...prev, food_name: newName }));
+      return;
+    }
+    const ratio = newQty / base.qty;
+    setEditMealForm({
+      food_name: newName,
+      calories: Math.round(base.calories * ratio),
+      protein_g: Number((base.protein_g * ratio).toFixed(1)),
+      carbs_g: Number((base.carbs_g * ratio).toFixed(1)),
+      fat_g: Number((base.fat_g * ratio).toFixed(1))
+    });
+  };
+
+  const handleEditMealNameChange = (newName) => {
+    const newQty = extractFoodQty(newName);
+    const prevQty = extractFoodQty(editMealForm.food_name);
+    if (newQty !== prevQty && newQty > 0) {
+      applyScaledMealQty(newName, newQty);
+    } else {
+      setEditMealForm((prev) => ({ ...prev, food_name: newName }));
+    }
+  };
+
+  const handleStepMealQty = (delta) => {
+    const curQty = extractFoodQty(editMealForm.food_name);
+    const nextQty = Math.max(0.5, Number((curQty + delta).toFixed(1)));
+    const nextName = replaceFoodQty(editMealForm.food_name, nextQty);
+    applyScaledMealQty(nextName, nextQty);
   };
 
   const handleSaveEditMeal = async (mealId) => {
@@ -839,15 +932,39 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
 
                 {isExpanded && (
                   <div className="notepad-row-detail">
-                    <div className="muted" style={{ fontSize: 13 }}>
-                      โปรตีน {meal.protein_g}g • คาร์บ {meal.carbs_g}g • ไขมัน {meal.fat_g}g
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8
+                      }}
+                    >
+                      <div className="muted" style={{ fontSize: 13 }}>
+                        โปรตีน {editMealForm.protein_g}g • คาร์บ {editMealForm.carbs_g}g • ไขมัน{' '}
+                        {editMealForm.fat_g}g
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleStepMealQty(-0.5)}
+                        >
+                          -0.5
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleStepMealQty(1)}
+                        >
+                          +1
+                        </button>
+                      </div>
                     </div>
                     <input
                       className="input"
                       value={editMealForm.food_name}
-                      onChange={(e) =>
-                        setEditMealForm({ ...editMealForm, food_name: e.target.value })
-                      }
+                      onChange={(e) => handleEditMealNameChange(e.target.value)}
                     />
                     <div className="grid-4">
                       <div>
@@ -1016,9 +1133,11 @@ export default function DailyLogModule({ goals, myFoods, onRefreshShared, onOpen
                   handleQuickAdd(food);
                 }}
               >
-                <span>{food.food_name}</span>
+                <span>
+                  {typedQty !== 1 ? `${food.food_name} ×${typedQty}` : food.food_name}
+                </span>
                 <span className="muted" style={{ fontSize: 12 }}>
-                  {food.calories}
+                  {Math.round(Number(food.calories || 0) * typedQty)}
                 </span>
               </button>
             </React.Fragment>

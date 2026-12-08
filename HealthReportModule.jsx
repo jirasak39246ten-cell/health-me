@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
@@ -8,6 +8,18 @@ import {
 } from './supabaseClient.js';
 
 const STORAGE_BUCKET = 'health-reports';
+
+function extractQty(text) {
+  if (!text) return 1;
+  const cleaned = String(text).replace(/7-11/g, '');
+  const unitMatch = cleaned.match(
+    /(\d+(?:\.\d+)?)\s*(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ช้อน|ซอง|แก้ว|กระป๋อง|อัน|แผ่น|แท่ง|กรัม|ก\.|g|ml|มล\.|กก\.|kg|x|×)/i
+  );
+  if (unitMatch) return Number(unitMatch[1]) || 1;
+  const anyNum = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)/);
+  if (anyNum) return Number(anyNum[1]) || 1;
+  return 1;
+}
 
 function WeightCaloriesChart({ series, targetWeight, targetCalories }) {
   if (!series || series.length === 0) {
@@ -207,6 +219,27 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
   });
   const [editingFoodId, setEditingFoodId] = useState(null);
   const [editFoodForm, setEditFoodForm] = useState({});
+  const editFoodBaseRef = useRef(null);
+
+  const scaleEditFoodByText = (field, nextVal) => {
+    const base = editFoodBaseRef.current;
+    const prevVal = editFoodForm[field] || '';
+    const nextQty = extractQty(nextVal);
+    const prevQty = extractQty(prevVal);
+    if (base && base.qty > 0 && nextQty > 0 && nextQty !== prevQty) {
+      const ratio = nextQty / base.qty;
+      setEditFoodForm((prev) => ({
+        ...prev,
+        [field]: nextVal,
+        calories: Math.round(base.calories * ratio),
+        protein_g: Number((base.protein_g * ratio).toFixed(1)),
+        carbs_g: Number((base.carbs_g * ratio).toFixed(1)),
+        fat_g: Number((base.fat_g * ratio).toFixed(1))
+      }));
+    } else {
+      setEditFoodForm((prev) => ({ ...prev, [field]: nextVal }));
+    }
+  };
 
   // PDF storage
   const [pdfFiles, setPdfFiles] = useState([]);
@@ -499,9 +532,7 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
                 <input
                   className="input"
                   value={editFoodForm.food_name}
-                  onChange={(e) =>
-                    setEditFoodForm({ ...editFoodForm, food_name: e.target.value })
-                  }
+                  onChange={(e) => scaleEditFoodByText('food_name', e.target.value)}
                 />
                 <div className="grid-4">
                   <input
@@ -542,11 +573,9 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
                 </div>
                 <input
                   className="input"
-                  placeholder="หมายเหตุหน่วยบริโภค"
+                  placeholder="หน่วยบริโภค เช่น 1 ลูก"
                   value={editFoodForm.serving_note || ''}
-                  onChange={(e) =>
-                    setEditFoodForm({ ...editFoodForm, serving_note: e.target.value })
-                  }
+                  onChange={(e) => scaleEditFoodByText('serving_note', e.target.value)}
                 />
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button
@@ -582,6 +611,17 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
                       onClick={() => {
                         setEditingFoodId(f.id);
                         setEditFoodForm(f);
+                        const baseQty =
+                          extractQty(f.food_name) !== 1
+                            ? extractQty(f.food_name)
+                            : extractQty(f.serving_note);
+                        editFoodBaseRef.current = {
+                          qty: baseQty || 1,
+                          calories: Number(f.calories || 0),
+                          protein_g: Number(f.protein_g || 0),
+                          carbs_g: Number(f.carbs_g || 0),
+                          fat_g: Number(f.fat_g || 0)
+                        };
                       }}
                     >
                       แก้
