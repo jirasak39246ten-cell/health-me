@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 
-const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_TEXT_LENGTH = 500;
 const MAX_IMAGE_BASE64_LENGTH = 2_200_000; // ~1.6 MB binary
@@ -140,6 +140,31 @@ function classifyError(status, errText = '') {
   if (status === 400) return 'bad_request';
   if (status === 401 || status === 403) return 'auth';
   return 'overloaded';
+}
+
+function parseRangeMid(str) {
+  const s = String(str ?? '').trim();
+  const m = s.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/);
+  if (m) return (Number(m[1]) + Number(m[2])) / 2;
+  const n = Number(s.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function buildLocalFallbackItem(text, matchedRefs) {
+  if (!Array.isArray(matchedRefs) || matchedRefs.length === 0) return null;
+  const top = matchedRefs[0];
+  const qty = extractQty(text);
+  const baseQty = extractQty(top.n);
+  const ratio = (qty || 1) / (baseQty || 1);
+  const cal = Math.round(parseRangeMid(top.k) * ratio);
+  if (cal <= 0) return null;
+  return {
+    food_name: text.trim().slice(0, 120),
+    calories: clampNum(cal, 0, 5000, 0),
+    protein_g: clampNum(parseRangeMid(top.p) * ratio, 0, 300, 1),
+    carbs_g: clampNum(parseRangeMid(top.c) * ratio, 0, 600, 1),
+    fat_g: clampNum(parseRangeMid(top.f) * ratio, 0, 300, 1)
+  };
 }
 
 function safeParseAiJson(rawText) {
@@ -307,11 +332,15 @@ ${buildContextBlock(coachCtx)}
     });
   }
 
-  const DEADLINE_MS = 8500; // Strictly under Vercel Hobby 10s limit
+  const DEADLINE_MS = 8800; // Strictly under Vercel Hobby 10s limit
   const startedAt = Date.now();
   let lastCode = 'overloaded';
 
-  for (const model of MODEL_CANDIDATES) {
+  // Build attempt plan: primary model (with 1 quick retry on 503) + backup model
+  const attempts = [MODEL_CANDIDATES[0], MODEL_CANDIDATES[0], MODEL_CANDIDATES[1]].filter(Boolean);
+
+  for (let i = 0; i < attempts.length; i += 1) {
+    const model = attempts[i];
     const remainingMs = DEADLINE_MS - (Date.now() - startedAt);
     if (remainingMs < 1200) {
       lastCode = 'timeout';
@@ -319,7 +348,7 @@ ${buildContextBlock(coachCtx)}
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(7000, remainingMs));
+    const timer = setTimeout(() => controller.abort(), Math.min(6500, remainingMs));
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -333,7 +362,7 @@ ${buildContextBlock(coachCtx)}
             contents: [{ parts: requestParts }],
             generationConfig: {
               responseMimeType: 'application/json',
-              temperature: 0.1,
+              temperature: 0.15,
               maxOutputTokens: 4096
             }
           }),
@@ -343,11 +372,19 @@ ${buildContextBlock(coachCtx)}
 
       if (!response.ok) {
         const errText = await response.text().catch(() => '');
-        lastCode = classifyError(response.status, errText);
+        const code = classifyError(response.status, errText);
         console.error('[parse-food] Gemini fail:', model, response.status, errText.slice(0, 220));
-        if (lastCode === 'auth') break;
+
+        // Do not overwrite an earlier overload/rate_limit with a secondary model's 404
+        if (!(i > 0 && code === 'model_not_found' && lastCode !== 'overloaded')) {
+          lastCode = code;
+        }
+        if (code === 'auth' || code === 'quota_daily') break;
+        if (code === 'model_not_found' && model === attempts[i + 1]) {
+          i += 1; // skip duplicate retry of a 404 model
+        }
         if (
-          (lastCode === 'overloaded' || lastCode === 'rate_limited') &&
+          (code === 'overloaded' || code === 'rate_limited') &&
           DEADLINE_MS - (Date.now() - startedAt) > 2000
         ) {
           await new Promise((resolve) => setTimeout(resolve, 450));
@@ -376,6 +413,14 @@ ${buildContextBlock(coachCtx)}
       console.error('[parse-food] Fetch error:', model, err?.name, err?.message);
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  // Graceful fallback: if AI is temporarily overloaded/quota-limited, use our 950-item Thai DB if matched
+  if (!hasImage && trimmedText && matchedRefs.length > 0) {
+    const localItem = buildLocalFallbackItem(trimmedText, matchedRefs);
+    if (localItem) {
+      return res.status(200).json({ items: [localItem], model: 'thai-db-fallback' });
     }
   }
 

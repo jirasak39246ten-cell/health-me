@@ -1,4 +1,4 @@
-const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'];
+const MODEL_CANDIDATES = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'];
 const MAX_Q = 200;
 
 const ipHits = new Map();

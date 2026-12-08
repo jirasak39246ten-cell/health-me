@@ -1330,13 +1330,17 @@ export default function DailyLogModule({
             );
           })}
 
-          {/* Open "Write a food..." line */}
-          <form onSubmit={handleNotepadSubmit} className="notepad-input-row">
+          {/* AI Search-Bar Style Input with Glowing Blue Border while Thinking */}
+          <form
+            onSubmit={handleNotepadSubmit}
+            className={`notepad-input-row ${parsing ? 'is-thinking' : ''}`}
+          >
+            <span style={{ fontSize: 15, opacity: 0.65 }}>{parsing ? '✨' : '🔍'}</span>
             <input
               ref={inputRef}
               type="text"
               className="notepad-input"
-              placeholder={parsing ? 'กำลังคำนวณแคลอรี...' : 'พิมพ์รายการอาหาร...'}
+              placeholder={parsing ? 'AI กำลังวิเคราะห์...' : 'พิมพ์อะไรก็ได้ที่กิน เช่น มัจฉะลาเต้ หวานน้อย...'}
               value={foodText}
               onFocus={() => setInputFocused(true)}
               onBlur={() => setTimeout(() => setInputFocused(false), 180)}
@@ -1347,6 +1351,7 @@ export default function DailyLogModule({
               <button
                 type="submit"
                 className="btn btn-primary btn-sm"
+                style={{ borderRadius: 999, padding: '6px 14px' }}
                 disabled={parsing}
               >
                 {parsing ? '...' : 'เพิ่ม'}
