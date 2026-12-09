@@ -243,7 +243,6 @@ export default function DailyLogModule({
   const [undoMeal, setUndoMeal] = useState(null);
   const undoTimerRef = useRef(null);
   const [missedYesterday, setMissedYesterday] = useState(false);
-  const [yesterdayMeals, setYesterdayMeals] = useState([]);
   const [frequentFoods, setFrequentFoods] = useState([]);
   const [dayWorkoutCal, setDayWorkoutCal] = useState(0);
   const [dismissMissed, setDismissMissed] = useState(false);
@@ -291,22 +290,20 @@ export default function DailyLogModule({
       });
   }, [today]);
 
-  // Check yesterday's meals (for missed reminder OR 1-tap "Copy Yesterday" A2)
+  // Check yesterday's meals (for missed reminder)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || logDate !== today) {
       setMissedYesterday(false);
-      setYesterdayMeals([]);
       return;
     }
     const yest = shiftDateString(today, -1);
     supabase
       .from('meals')
-      .select('food_name, calories, protein_g, carbs_g, fat_g, meal_type')
+      .select('id')
       .eq('log_date', yest)
-      .order('created_at', { ascending: true })
+      .limit(1)
       .then(({ data }) => {
         const list = Array.isArray(data) ? data : [];
-        setYesterdayMeals(list);
         setMissedYesterday(list.length === 0);
       });
   }, [logDate, today]);
@@ -864,32 +861,6 @@ export default function DailyLogModule({
     showToast('อัปเดตตัวเลขแล้ว');
     fetchDayData();
     reloadCoach();
-  };
-
-  const handleCopyYesterday = async () => {
-    if (!supabase || savingMeal || yesterdayMeals.length === 0) return;
-    setSavingMeal(true);
-    try {
-      const rows = yesterdayMeals.map((m) => ({
-        log_date: logDate,
-        meal_type: m.meal_type || 'general',
-        raw_text: m.food_name,
-        food_name: m.food_name,
-        calories: Number(m.calories || 0),
-        protein_g: Number(m.protein_g || 0),
-        carbs_g: Number(m.carbs_g || 0),
-        fat_g: Number(m.fat_g || 0),
-        is_edited: false
-      }));
-      const { error } = await supabase.from('meals').insert(rows);
-      if (error) throw error;
-      showToast(`คัดลอก ${rows.length} รายการจากเมื่อวานแล้ว`);
-      fetchDayData();
-    } catch {
-      setParseError('คัดลอกมื้อเมื่อวานไม่สำเร็จ');
-    } finally {
-      setSavingMeal(false);
-    }
   };
 
   const handleDeleteMeal = async (meal) => {
@@ -1483,21 +1454,6 @@ export default function DailyLogModule({
                 onClick={handleUndoDelete}
               >
                 เลิกทำ
-              </button>
-            </div>
-          )}
-
-          {/* 1-Tap Copy Yesterday (when today is empty and yesterday has meals) */}
-          {logDate === today && meals.length === 0 && yesterdayMeals.length > 0 && (
-            <div className="coach-strip info" style={{ alignItems: 'center' }}>
-              <span>เมื่อวานบันทึกไว้ {yesterdayMeals.length} รายการ</span>
-              <button
-                type="button"
-                className="btn btn-soft btn-sm"
-                onClick={handleCopyYesterday}
-                disabled={savingMeal}
-              >
-                คัดลอกเมื่อวาน
               </button>
             </div>
           )}
