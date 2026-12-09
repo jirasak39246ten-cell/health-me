@@ -393,6 +393,38 @@ export default function HealthReportModule({ goals, myFoods }) {
     }
   };
 
+  const handleUploadPdf = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !supabase) return;
+    setUploadingPdf(true);
+    setPdfError('');
+    try {
+      if (file.size > 10 * 1024 * 1024) {
+        throw new Error('ไฟล์ PDF ใหญ่เกิน 10 MB');
+      }
+      const headBuf = await file.slice(0, 5).arrayBuffer();
+      const headStr = new TextDecoder().decode(headBuf);
+      if (headStr !== '%PDF-') {
+        throw new Error('ไฟล์ที่เลือกไม่ใช่ไฟล์ PDF ที่ถูกต้อง');
+      }
+
+      const extSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '').replace(/^\.+/, '');
+      const baseName = extSafe && extSafe.length > 4 ? extSafe : 'health-report.pdf';
+      const safeName = `${Date.now()}_${baseName}`;
+      const { error } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(safeName, file, { contentType: 'application/pdf' });
+      if (error) throw error;
+      showToast('อัปโหลดผลตรวจ PDF แล้ว');
+      fetchPdfs();
+    } catch (err) {
+      setPdfError(err.message);
+    } finally {
+      setUploadingPdf(false);
+    }
+  };
+
   const handleOpenPdf = async (fileName) => {
     if (!supabase) return;
     const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(fileName);
