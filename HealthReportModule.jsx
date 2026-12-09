@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
@@ -6,20 +6,9 @@ import {
   shiftDateString,
   formatThaiDate
 } from './supabaseClient.js';
+import { useCoachData } from './coach/useCoachData.js';
 
 const STORAGE_BUCKET = 'health-reports';
-
-function extractQty(text) {
-  if (!text) return 1;
-  const cleaned = String(text).replace(/7-11/g, '');
-  const unitMatch = cleaned.match(
-    /(\d+(?:\.\d+)?)\s*(?:ลูก|ฟอง|จาน|ชาม|ถ้วย|ขวด|กล่อง|ชิ้น|ไม้|คำ|ทัพพี|ช้อน|ซอง|แก้ว|กระป๋อง|อัน|แผ่น|แท่ง|กรัม|ก\.|g|ml|มล\.|กก\.|kg|x|×)/i
-  );
-  if (unitMatch) return Number(unitMatch[1]) || 1;
-  const anyNum = cleaned.match(/(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)/);
-  if (anyNum) return Number(anyNum[1]) || 1;
-  return 1;
-}
 
 function WeightCaloriesChart({ series, targetWeight, targetCalories }) {
   if (!series || series.length === 0) {
@@ -220,45 +209,13 @@ function WeightCaloriesChart({ series, targetWeight, targetCalories }) {
   );
 }
 
-export default function HealthReportModule({ goals, myFoods, onRefreshShared }) {
+export default function HealthReportModule({ goals, myFoods }) {
+  const todayStr = getLocalDateString();
+  const { ctx: coachCtx } = useCoachData({ date: todayStr, goals, myFoods });
   const [rangeDays, setRangeDays] = useState(14);
   const [logs, setLogs] = useState([]);
   const [meals, setMeals] = useState([]);
   const [workouts, setWorkouts] = useState([]);
-
-  // my_foods management
-  const [foodSearch, setFoodSearch] = useState('');
-  const [newFood, setNewFood] = useState({
-    food_name: '',
-    calories: '',
-    protein_g: '',
-    carbs_g: '',
-    fat_g: '',
-    serving_note: ''
-  });
-  const [editingFoodId, setEditingFoodId] = useState(null);
-  const [editFoodForm, setEditFoodForm] = useState({});
-  const editFoodBaseRef = useRef(null);
-
-  const scaleEditFoodByText = (field, nextVal) => {
-    const base = editFoodBaseRef.current;
-    const prevVal = editFoodForm[field] || '';
-    const nextQty = extractQty(nextVal);
-    const prevQty = extractQty(prevVal);
-    if (base && base.qty > 0 && nextQty > 0 && nextQty !== prevQty) {
-      const ratio = nextQty / base.qty;
-      setEditFoodForm((prev) => ({
-        ...prev,
-        [field]: nextVal,
-        calories: Math.round(base.calories * ratio),
-        protein_g: Number((base.protein_g * ratio).toFixed(1)),
-        carbs_g: Number((base.carbs_g * ratio).toFixed(1)),
-        fat_g: Number((base.fat_g * ratio).toFixed(1))
-      }));
-    } else {
-      setEditFoodForm((prev) => ({ ...prev, [field]: nextVal }));
-    }
-  };
 
   // PDF storage
   const [pdfFiles, setPdfFiles] = useState([]);
@@ -436,97 +393,6 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
     }
   };
 
-  const handleAddMyFood = async (e) => {
-    e.preventDefault();
-    if (!supabase || !newFood.food_name.trim()) return;
-    const { error } = await supabase.from('my_foods').insert({
-      food_name: newFood.food_name.trim(),
-      calories: Math.round(Number(newFood.calories) || 0),
-      protein_g: Number(newFood.protein_g) || 0,
-      carbs_g: Number(newFood.carbs_g) || 0,
-      fat_g: Number(newFood.fat_g) || 0,
-      serving_note: newFood.serving_note.trim() || null
-    });
-    if (error) {
-      setErrMsg(`เพิ่มเมนูไม่สำเร็จ: ${error.message}`);
-      return;
-    }
-    setNewFood({
-      food_name: '',
-      calories: '',
-      protein_g: '',
-      carbs_g: '',
-      fat_g: '',
-      serving_note: ''
-    });
-    showToast('เพิ่มเมนูในคลังแล้ว');
-    onRefreshShared?.();
-  };
-
-  const handleSaveEditMyFood = async (id) => {
-    if (!supabase) return;
-    const { error } = await supabase
-      .from('my_foods')
-      .update({
-        food_name: editFoodForm.food_name.trim(),
-        calories: Math.round(Number(editFoodForm.calories) || 0),
-        protein_g: Number(editFoodForm.protein_g) || 0,
-        carbs_g: Number(editFoodForm.carbs_g) || 0,
-        fat_g: Number(editFoodForm.fat_g) || 0,
-        serving_note: editFoodForm.serving_note || null
-      })
-      .eq('id', id);
-    if (error) {
-      setErrMsg(`แก้ไขเมนูไม่สำเร็จ: ${error.message}`);
-      return;
-    }
-    setEditingFoodId(null);
-    showToast('อัปเดตเมนูในคลังแล้ว');
-    onRefreshShared?.();
-  };
-
-  const handleDeleteMyFood = async (id) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('my_foods').delete().eq('id', id);
-    if (!error) {
-      showToast('ลบเมนูจากคลังแล้ว');
-      onRefreshShared?.();
-    }
-  };
-
-  const handleUploadPdf = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !supabase) return;
-    setUploadingPdf(true);
-    setPdfError('');
-    try {
-      if (file.size > 10 * 1024 * 1024) {
-        throw new Error('ไฟล์ PDF ใหญ่เกิน 10 MB');
-      }
-      // Verify PDF magic bytes (%PDF-)
-      const headBuf = await file.slice(0, 5).arrayBuffer();
-      const headStr = new TextDecoder().decode(headBuf);
-      if (headStr !== '%PDF-') {
-        throw new Error('ไฟล์ที่เลือกไม่ใช่ไฟล์ PDF ที่ถูกต้อง');
-      }
-
-      const extSafe = file.name.replace(/[^a-zA-Z0-9._-]/g, '').replace(/^\.+/, '');
-      const baseName = extSafe && extSafe.length > 4 ? extSafe : 'health-report.pdf';
-      const safeName = `${Date.now()}_${baseName}`;
-      const { error } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .upload(safeName, file, { contentType: 'application/pdf' });
-      if (error) throw error;
-      showToast('อัปโหลดผลตรวจ PDF แล้ว');
-      fetchPdfs();
-    } catch (err) {
-      setPdfError(err.message);
-    } finally {
-      setUploadingPdf(false);
-    }
-  };
-
   const handleOpenPdf = async (fileName) => {
     if (!supabase) return;
     const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(fileName);
@@ -547,9 +413,64 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
     fetchPdfs();
   };
 
-  const filteredFoods = (Array.isArray(myFoods) ? myFoods : []).filter((f) =>
-    String(f?.food_name ?? '').toLowerCase().includes(foodSearch.trim().toLowerCase())
-  );
+  // Narrative summary: what's going well, what's missing, and future roadmap
+  const reportAdvice = useMemo(() => {
+    const loggedDays = chartSeries.filter((d) => d.calories > 0).length;
+    const targetCal = Number(goals?.target_calories || 1800);
+    const targetPro = Number(goals?.target_protein_g || 120);
+    const gaps = [];
+    const nextSteps = [];
+
+    if (loggedDays === 0) {
+      return {
+        headline: 'ยังไม่มีข้อมูลอาหารในช่วงเวลานี้',
+        gaps: ['เริ่มบันทึกมื้ออาหารในหน้าแรกอย่างน้อย 3 วัน เพื่อเริ่มเห็นแนวโน้มจริง'],
+        nextSteps: ['กรอกข้อมูลร่างกายเพื่อตั้งเป้าแคลอรีและโปรตีนที่เหมาะกับตัวคุณ']
+      };
+    }
+
+    const avgProNum = Number(summary.avgPro || 0);
+    if (avgProNum < targetPro * 0.85) {
+      const proGap = Math.round(targetPro - avgProNum);
+      gaps.push(`โปรตีนเฉลี่ยยังขาดอีก ~${proGap}g/วัน (ได้ ${avgProNum}g จากเป้า ${targetPro}g)`);
+      nextSteps.push('เพิ่มโปรตีนมื้อเช้า/ว่าง เช่น นมโปรตีน ไข่ต้ม หรืออกไก่ เพื่อรักษากล้ามเนื้อ');
+    }
+
+    if (summary.avgCal > targetCal + 150) {
+      gaps.push(`แคลอรีเฉลี่ยเกินเป้า +${summary.avgCal - targetCal} kcal/วัน`);
+      nextSteps.push('ลดของทอด/เครื่องดื่มหวาน หรือสลับมื้อค่ำให้เบาลง');
+    } else if (coachCtx?.targets?.bmr && summary.avgCal < coachCtx.targets.bmr) {
+      gaps.push(`แคลอรีเฉลี่ย (${summary.avgCal}) ต่ำกว่า BMR (${coachCtx.targets.bmr}) เสี่ยงเผาผลาญตก`);
+      nextSteps.push('เติมมื้ออาหารให้ถึงระดับ BMR เป็นอย่างน้อยเพื่อลดไขมันอย่างยั่งยืน');
+    }
+
+    const weightCount = logs.filter((l) => l.weight_morning_kg != null).length;
+    if (weightCount < 4) {
+      gaps.push(`เพิ่งบันทึกน้ำหนัก ${weightCount} ครั้ง (ต้องการ 4+ ครั้งใน 3 สัปดาห์)`);
+      nextSteps.push('ชั่งน้ำหนักตอนเช้าหลังเข้าห้องน้ำสัปดาห์ละ 2–3 ครั้ง เพื่อให้ระบบปรับ TDEE จริงได้แม่นยำ');
+    }
+
+    const hasStrength = workouts.some((w) =>
+      String(w.activity_type || '').toLowerCase().includes('strength')
+    );
+    if (workouts.length === 0) {
+      gaps.push('ยังไม่มีบันทึกการออกกำลังกายในช่วงนี้');
+      nextSteps.push('เริ่มเดินเร็ว Zone 2 สัปดาห์ละ 2–3 วัน แล้วอัปโหลดไฟล์ .tcx เข้าหน้าออกกำลังกาย');
+    } else if (!hasStrength) {
+      nextSteps.push('ต่อไปควรเพิ่มเวทเทรนนิ่ง 2 วัน/สัปดาห์ (แยกวันกับวันวิ่ง) เพื่อกระชับสัดส่วนและกันกล้ามเนื้อหาย');
+    }
+
+    if (coachCtx?.adaptive?.status === 'ok') {
+      nextSteps.push(
+        `ระบบคำนวณ TDEE จริงของคุณได้แล้วที่ ${coachCtx.adaptive.value} kcal (ความมั่นใจ: ${coachCtx.adaptive.confidence})`
+      );
+    } else {
+      nextSteps.push('บันทึกอาหารให้ครบสัปดาห์ละ 5 วันขึ้นไป เพื่อให้ระบบปรับ TDEE เฉพาะตัวให้อัตโนมัติ');
+    }
+
+    const headline = `บันทึกอาหารแล้ว ${loggedDays} วัน • เฉลี่ย ${summary.avgCal.toLocaleString()} kcal / โปรตีน ${summary.avgPro}g ต่อวัน`;
+    return { headline, gaps, nextSteps };
+  }, [chartSeries, summary, goals, logs, workouts, coachCtx]);
 
   return (
     <>
@@ -629,189 +550,34 @@ export default function HealthReportModule({ goals, myFoods, onRefreshShared }) 
         />
       </section>
 
-      {/* my_foods Manager */}
+      {/* Narrative Report Summary & Future Roadmap */}
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">คลังเมนูประจำ</h2>
+          <h2 className="card-title">วิเคราะห์ผล & แนวทาง</h2>
         </div>
-
-        <input
-          className="input"
-          placeholder="ค้นหาเมนูในคลัง..."
-          value={foodSearch}
-          onChange={(e) => setFoodSearch(e.target.value)}
-          style={{ marginBottom: 10 }}
-        />
-
-        <div className="meal-list" style={{ marginBottom: 14 }}>
-          {filteredFoods.map((f) =>
-            editingFoodId === f.id ? (
-              <div key={f.id} className="meal-item" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <input
-                  className="input"
-                  value={editFoodForm.food_name}
-                  onChange={(e) => scaleEditFoodByText('food_name', e.target.value)}
-                />
-                <div className="grid-4">
-                  <input
-                    type="number"
-                    className="input"
-                    value={editFoodForm.calories}
-                    onChange={(e) =>
-                      setEditFoodForm({ ...editFoodForm, calories: e.target.value })
-                    }
-                  />
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="input"
-                    value={editFoodForm.protein_g}
-                    onChange={(e) =>
-                      setEditFoodForm({ ...editFoodForm, protein_g: e.target.value })
-                    }
-                  />
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="input"
-                    value={editFoodForm.carbs_g}
-                    onChange={(e) =>
-                      setEditFoodForm({ ...editFoodForm, carbs_g: e.target.value })
-                    }
-                  />
-                  <input
-                    type="number"
-                    step="0.1"
-                    className="input"
-                    value={editFoodForm.fat_g}
-                    onChange={(e) =>
-                      setEditFoodForm({ ...editFoodForm, fat_g: e.target.value })
-                    }
-                  />
-                </div>
-                <input
-                  className="input"
-                  placeholder="หน่วยบริโภค เช่น 1 ลูก"
-                  value={editFoodForm.serving_note || ''}
-                  onChange={(e) => scaleEditFoodByText('serving_note', e.target.value)}
-                />
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => handleSaveEditMyFood(f.id)}
-                  >
-                    บันทึก
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setEditingFoodId(null)}
-                  >
-                    ยกเลิก
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div key={f.id} className="meal-item">
-                <div className="meal-top">
-                  <div>
-                    <div className="meal-name">{f.food_name}</div>
-                    <div className="meal-macros">
-                      {f.calories} kcal • P {f.protein_g}g • C {f.carbs_g}g • F {f.fat_g}g
-                      {f.serving_note ? ` • ${f.serving_note}` : ''}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setEditingFoodId(f.id);
-                        setEditFoodForm(f);
-                        const baseQty =
-                          extractQty(f.food_name) !== 1
-                            ? extractQty(f.food_name)
-                            : extractQty(f.serving_note);
-                        editFoodBaseRef.current = {
-                          qty: baseQty || 1,
-                          calories: Number(f.calories || 0),
-                          protein_g: Number(f.protein_g || 0),
-                          carbs_g: Number(f.carbs_g || 0),
-                          fat_g: Number(f.fat_g || 0)
-                        };
-                      }}
-                    >
-                      แก้
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => handleDeleteMyFood(f.id)}
-                    >
-                      ลบ
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )
-          )}
+        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 8 }}>
+          {reportAdvice.headline}
         </div>
-
-        <form onSubmit={handleAddMyFood} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="divider" />
-          <strong style={{ fontSize: 15 }}>+ เพิ่มเมนูประจำใหม่</strong>
-          <input
-            className="input"
-            placeholder="ชื่อเมนู เช่น อกไก่นุ่ม 7-11"
-            value={newFood.food_name}
-            onChange={(e) => setNewFood({ ...newFood, food_name: e.target.value })}
-            required
-          />
-          <div className="grid-4">
-            <input
-              type="number"
-              className="input"
-              placeholder="kcal"
-              value={newFood.calories}
-              onChange={(e) => setNewFood({ ...newFood, calories: e.target.value })}
-              required
-            />
-            <input
-              type="number"
-              step="0.1"
-              className="input"
-              placeholder="โปรตีน g"
-              value={newFood.protein_g}
-              onChange={(e) => setNewFood({ ...newFood, protein_g: e.target.value })}
-            />
-            <input
-              type="number"
-              step="0.1"
-              className="input"
-              placeholder="คาร์บ g"
-              value={newFood.carbs_g}
-              onChange={(e) => setNewFood({ ...newFood, carbs_g: e.target.value })}
-            />
-            <input
-              type="number"
-              step="0.1"
-              className="input"
-              placeholder="ไขมัน g"
-              value={newFood.fat_g}
-              onChange={(e) => setNewFood({ ...newFood, fat_g: e.target.value })}
-            />
+        {reportAdvice.gaps.length > 0 && (
+          <div className="alert alert-warn" style={{ marginBottom: 8 }}>
+            <strong>จุดที่ยังขาด:</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {reportAdvice.gaps.map((g, i) => (
+                <li key={i}>{g}</li>
+              ))}
+            </ul>
           </div>
-          <input
-            className="input"
-            placeholder="หมายเหตุ เช่น 1 ซอง (90g)"
-            value={newFood.serving_note}
-            onChange={(e) => setNewFood({ ...newFood, serving_note: e.target.value })}
-          />
-          <button type="submit" className="btn btn-primary btn-block">
-            + เพิ่มเข้าคลังเมนู
-          </button>
-        </form>
+        )}
+        {reportAdvice.nextSteps.length > 0 && (
+          <div className="alert alert-info">
+            <strong>แนวทางถัดไป:</strong>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              {reportAdvice.nextSteps.map((s, i) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       {/* Health Checkup PDF */}

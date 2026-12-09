@@ -256,6 +256,10 @@ export default function WorkoutModule() {
     e.target.value = '';
     if (!file) return;
     setErrorMsg('');
+    if (!/\.(tcx|xml)$/i.test(file.name)) {
+      setErrorMsg('กรุณาเลือกไฟล์นามสกุล .tcx หรือ .xml');
+      return;
+    }
     if (file.size > MAX_TCX_BYTES) {
       setErrorMsg('ไฟล์ใหญ่เกินไป (สูงสุด 15 MB)');
       return;
@@ -524,7 +528,6 @@ export default function WorkoutModule() {
           <strong>เลือกไฟล์ .tcx</strong>
           <input
             type="file"
-            accept=".tcx,.xml"
             onChange={handleTcxFile}
             style={{ display: 'none' }}
           />

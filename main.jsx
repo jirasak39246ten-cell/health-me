@@ -6,6 +6,7 @@ import DailyLogModule from './DailyLogModule.jsx';
 import WorkoutModule from './WorkoutModule.jsx';
 import HealthReportModule from './HealthReportModule.jsx';
 import BodyProfileModule from './BodyProfileModule.jsx';
+import MyFoodsModule from './MyFoodsModule.jsx';
 import CoachPanel from './coach/CoachPanel.jsx';
 import { useCoachData } from './coach/useCoachData.js';
 import { getLocalDateString } from './supabaseClient.js';
@@ -57,6 +58,7 @@ const PAGE_TITLES = {
   coach: 'โค้ชวันนี้',
   workout: 'ออกกำลังกาย',
   report: 'สรุปผล',
+  foods: 'คลังเมนู',
   body: 'ข้อมูลร่างกาย'
 };
 
@@ -319,6 +321,14 @@ function App() {
             </button>
             <button
               type="button"
+              className={`drawer-item ${activeTab === 'foods' ? 'active' : ''}`}
+              onClick={() => selectTab('foods')}
+            >
+              <span>🍱</span>
+              <span>คลังเมนู</span>
+            </button>
+            <button
+              type="button"
               className={`drawer-item ${activeTab === 'body' ? 'active' : ''}`}
               onClick={() => selectTab('body')}
             >
@@ -382,6 +392,10 @@ function App() {
               myFoods={myFoods}
               onRefreshShared={loadSharedData}
             />
+          )}
+
+          {activeTab === 'foods' && (
+            <MyFoodsModule myFoods={myFoods} onRefreshShared={loadSharedData} />
           )}
 
           {activeTab === 'body' && (
